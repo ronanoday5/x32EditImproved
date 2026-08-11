@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+  <head>
+    <title>x32/m32 Scene-Plot</title>
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="manifest" href="manifest.json"></link>
+    <link rel="icon" type="image/png" href="style/favicon.png" sizes="32x32">
+    <link href="https://fonts.googleapis.com/css?family=Ubuntu+Mono" rel="stylesheet">
+    <link rel="stylesheet" type="text/css" href="style/grid.css"></link>
+    <link rel="stylesheet" type="text/css" href="style/style.css"></link>
+    <!-- Global site tag (gtag.js) - Google Analytics -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=UA-117920054-1"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+
+      gtag('config', 'UA-117920054-1');
+    </script>
+
+    <script defer="defer" src="main.js"></script>
+  </head>
+  <body>
+    <label class="no-print"><input class="no-print" type="file"  accept=".scn" /></label>
+    <h1>x32 / m32 Scene-Plot</h1>
+    <div id="out" class="row">
+      <div class="col s12 m12 l12">
+        <p class="compatAlert">This browser is outdated or does not support features required for this tool to run. Please update or use another browser (Firefox or Chrome recommended).</p>
+        <p>This tool can be used to get a quick overview of x32, m32 as well as X-Air scene configurations. Just select or drop a valid ".scn"-file using the button at the top of this page.</p>
+        <p>No ".scn"-file will ever be transmitted anywhere - analysis and plotting is done locally.</p>
+        <p>A copy of this tool can be obtained at <a href="https://github.com/lucaelin/scnplot">GitHub.com</a>.</p>
+        <p class="offlineSupport">Local installation successful, you can now visit this page without an Internet connection.</p>
+      </div>
+    </div>
+    <pre></pre>
+    <script>
+      document.querySelector('input[type=file]').addEventListener('change', function(evt) {
+        gtag('event','filechange');
+      });
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('sw.js', {}).then((reg)=>{
+          document.querySelector('.offlineSupport').style.display = 'block';
+        });
+      }
+    </script>
+  </body>
+</html>
