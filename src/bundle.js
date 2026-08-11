@@ -129,6 +129,8 @@
               mainSt: true,
               mainM: false,
               dcaMask: i < 8 ? 1 : i >= 24 ? 2 : 0,
+              mgMask: 0,
+              // bits 0-5 = Mute Groups 1-6 assignment
               meters: { peak: 0, rms: 0, grGate: 0, grComp: 0 }
             })),
             // Mix Busses (1-16)
@@ -303,8 +305,51 @@
           this.state.inspectorTab = tab;
           this.notify();
         }
+        /** Bitmap of currently active mute groups (bit i = MG i+1). */
+        getActiveMuteGroupMask() {
+          const groups = this.state.muteGroups || [];
+          let mask = 0;
+          for (let i = 0; i < 6; i++) {
+            if (groups[i]) mask |= 1 << i;
+          }
+          return mask;
+        }
+        /**
+         * X32 two-layer mute: channel MUTE OR any active mute group the channel is assigned to.
+         * Does not mutate ch.mute.
+         */
+        isChannelEffectivelyMuted(ch) {
+          if (!ch) return false;
+          if (ch.mute) return true;
+          const mgMask = ch.mgMask || 0;
+          if (!mgMask) return false;
+          return (mgMask & this.getActiveMuteGroupMask()) !== 0;
+        }
+        setMuteGroup(index, on) {
+          if (index < 0 || index > 5) return;
+          this.state.muteGroups[index] = !!on;
+          this.notify();
+        }
         toggleMuteGroup(index) {
+          if (index < 0 || index > 5) return;
           this.state.muteGroups[index] = !this.state.muteGroups[index];
+          this.notify();
+        }
+        setChannelMuteGroupBit(chIdx, mgIdx, on) {
+          if (mgIdx < 0 || mgIdx > 5) return;
+          const ch = this.state.channels[chIdx];
+          if (!ch) return;
+          ch.mgMask = ch.mgMask || 0;
+          if (on) ch.mgMask |= 1 << mgIdx;
+          else ch.mgMask &= ~(1 << mgIdx);
+          this.notify();
+        }
+        toggleChannelMuteGroupBit(chIdx, mgIdx) {
+          if (mgIdx < 0 || mgIdx > 5) return;
+          const ch = this.state.channels[chIdx];
+          if (!ch) return;
+          ch.mgMask = ch.mgMask || 0;
+          ch.mgMask ^= 1 << mgIdx;
           this.notify();
         }
         getChannelObj(chId) {
@@ -4063,12 +4108,7 @@
             btn.addEventListener("click", () => {
               const mgIdx = parseInt(btn.dataset.mg, 10);
               const chIdx = parseInt(btn.dataset.ch, 10);
-              const ch = mixerState.state.channels[chIdx];
-              if (ch) {
-                ch.mgMask = ch.mgMask || 0;
-                ch.mgMask ^= 1 << mgIdx;
-                mixerState.notify();
-              }
+              mixerState.toggleChannelMuteGroupBit(chIdx, mgIdx);
             });
           });
         }
@@ -4653,7 +4693,7 @@
       this.phase += 0.05;
       const state = mixerState.state;
       state.channels.forEach((ch, idx) => {
-        if (ch.mute) {
+        if (mixerState.isChannelEffectivelyMuted(ch)) {
           ch.meters.peak = 0;
           ch.meters.rms = 0;
           return;
@@ -4671,7 +4711,7 @@
         }
         let busSum = 0;
         state.channels.forEach((ch) => {
-          if (!ch.mute) {
+          if (!mixerState.isChannelEffectivelyMuted(ch)) {
             const sendLevel = ch.sends[bIdx] || 0;
             busSum += ch.meters.peak * sendLevel * 0.2;
           }
@@ -4684,7 +4724,7 @@
         let mainSumL = 0;
         let mainSumR = 0;
         state.channels.forEach((ch) => {
-          if (!ch.mute && ch.mainSt) {
+          if (!mixerState.isChannelEffectivelyMuted(ch) && ch.mainSt) {
             const panL = Math.max(0, 1 - ch.pan / 100);
             const panR = Math.max(0, 1 + ch.pan / 100);
             mainSumL += ch.meters.peak * ch.fader * panL * 0.2;
@@ -6001,7 +6041,8 @@
     _updateRootClass() {
       if (!this.el) return;
       const isSelected = mixerState.state.selectedChannelId === this.ch.id;
-      this.el.className = `channel-strip ${isSelected ? "selected" : ""} ${this.ch.mute ? "muted" : ""}`;
+      const isEffectivelyMuted = mixerState.isChannelEffectivelyMuted(this.ch);
+      this.el.className = `channel-strip ${isSelected ? "selected" : ""} ${isEffectivelyMuted ? "muted" : ""}`;
     }
     _bindEvents() {
       this.el.addEventListener("click", (e) => {

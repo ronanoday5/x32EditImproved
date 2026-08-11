@@ -38,7 +38,7 @@ export class VirtualX32Simulator {
 
     // Simulate input signals
     state.channels.forEach((ch, idx) => {
-      if (ch.mute) {
+      if (mixerState.isChannelEffectivelyMuted(ch)) {
         ch.meters.peak = 0.0;
         ch.meters.rms = 0.0;
         return;
@@ -65,7 +65,7 @@ export class VirtualX32Simulator {
 
       let busSum = 0;
       state.channels.forEach((ch) => {
-        if (!ch.mute) {
+        if (!mixerState.isChannelEffectivelyMuted(ch)) {
           const sendLevel = ch.sends[bIdx] || 0;
           busSum += ch.meters.peak * sendLevel * 0.2;
         }
@@ -82,7 +82,7 @@ export class VirtualX32Simulator {
       let mainSumR = 0;
 
       state.channels.forEach((ch) => {
-        if (!ch.mute && ch.mainSt) {
+        if (!mixerState.isChannelEffectivelyMuted(ch) && ch.mainSt) {
           const panL = Math.max(0, 1 - ch.pan / 100);
           const panR = Math.max(0, 1 + ch.pan / 100);
           mainSumL += ch.meters.peak * ch.fader * panL * 0.2;
