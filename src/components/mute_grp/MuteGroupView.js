@@ -222,12 +222,7 @@ export class MuteGroupViewComponent {
       btn.addEventListener('click', () => {
         const mgIdx = parseInt(btn.dataset.mg, 10);
         const chIdx = parseInt(btn.dataset.ch, 10);
-        const ch = mixerState.state.channels[chIdx];
-        if (ch) {
-          ch.mgMask = ch.mgMask || 0;
-          ch.mgMask ^= (1 << mgIdx);
-          mixerState.notify();
-        }
+        mixerState.toggleChannelMuteGroupBit(chIdx, mgIdx);
       });
     });
   }

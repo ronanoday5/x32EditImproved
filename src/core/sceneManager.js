@@ -121,7 +121,8 @@ class SceneManager {
         scnText += `/config/fxlink OFF OFF OFF OFF\n`;
         scnText += `/config/buslink OFF OFF OFF OFF OFF OFF OFF OFF\n`;
         scnText += `/config/mtxlink OFF OFF OFF\n`;
-        scnText += `/config/mute OFF OFF OFF OFF OFF OFF\n`;
+        const muteFlags = [0, 1, 2, 3, 4, 5].map((i) => ((state.muteGroups && state.muteGroups[i]) ? 'ON' : 'OFF'));
+        scnText += `/config/mute ${muteFlags.join(' ')}\n`;
         scnText += `/config/linkcfg ON ON ON ON\n`;
         scnText += `/config/mono LR+M ON\n`;
         scnText += `/config/solo   0.0 AUX78 0.0 PFL PFL PFL ON OFF ON -22 OFF OFF OFF   0.3 OFF OFF OFF\n`;
@@ -188,7 +189,8 @@ class SceneManager {
             }
             
             let maskStr = ('00000000' + (ch.dcaMask || 0).toString(2)).slice(-8);
-            scnText += `/ch/${chNum}/grp %${maskStr} %000000\n`;
+            let mgStr = ('000000' + ((ch.mgMask || 0) & 0x3f).toString(2)).slice(-6);
+            scnText += `/ch/${chNum}/grp %${maskStr} %${mgStr}\n`;
             scnText += `/ch/${chNum}/automix OFF -12.0\n`;
         });
 
@@ -360,6 +362,16 @@ class SceneManager {
                     const jsonStr = line.replace('#OUTPUT_MATRIX_JSON#', '').trim();
                     newState.routing.outputMatrix = JSON.parse(jsonStr);
                 } catch (e) {}
+            } else if (line.startsWith('/config/mute')) {
+                const parts = line.split(/\s+/).slice(1);
+                if (!Array.isArray(newState.muteGroups)) {
+                    newState.muteGroups = [false, false, false, false, false, false];
+                }
+                for (let i = 0; i < 6; i++) {
+                    if (parts[i] !== undefined) {
+                        newState.muteGroups[i] = parts[i] === 'ON';
+                    }
+                }
             } else if (line.startsWith('/ch/')) {
                 const parts = line.split(/\s+/);
                 const pathParts = parts[0].split('/');
@@ -391,9 +403,13 @@ class SceneManager {
                             ch.sends[sendIdx] = dbStrToLin(parts[2]);
                         }
                     } else if (pathParts[3] === 'grp') {
-                        const maskStr = parts[1];
-                        if (maskStr && maskStr.startsWith('%')) {
-                            ch.dcaMask = parseInt(maskStr.substring(1), 2);
+                        const dcaStr = parts[1];
+                        if (dcaStr && dcaStr.startsWith('%')) {
+                            ch.dcaMask = parseInt(dcaStr.substring(1), 2);
+                        }
+                        const mgStr = parts[2];
+                        if (mgStr && mgStr.startsWith('%')) {
+                            ch.mgMask = parseInt(mgStr.substring(1), 2) & 0x3f;
                         }
                     }
                 }

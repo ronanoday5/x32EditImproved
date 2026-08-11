@@ -127,6 +127,7 @@ export class MixerStateEngine {
         mainSt: true,
         mainM: false,
         dcaMask: i < 8 ? 1 : (i >= 24 ? 2 : 0),
+        mgMask: 0, // bits 0-5 = Mute Groups 1-6 assignment
         meters: { peak: 0.0, rms: 0.0, grGate: 0.0, grComp: 0.0 }
       })),
 
@@ -328,8 +329,56 @@ export class MixerStateEngine {
     this.notify();
   }
 
+  /** Bitmap of currently active mute groups (bit i = MG i+1). */
+  getActiveMuteGroupMask() {
+    const groups = this.state.muteGroups || [];
+    let mask = 0;
+    for (let i = 0; i < 6; i++) {
+      if (groups[i]) mask |= (1 << i);
+    }
+    return mask;
+  }
+
+  /**
+   * X32 two-layer mute: channel MUTE OR any active mute group the channel is assigned to.
+   * Does not mutate ch.mute.
+   */
+  isChannelEffectivelyMuted(ch) {
+    if (!ch) return false;
+    if (ch.mute) return true;
+    const mgMask = ch.mgMask || 0;
+    if (!mgMask) return false;
+    return (mgMask & this.getActiveMuteGroupMask()) !== 0;
+  }
+
+  setMuteGroup(index, on) {
+    if (index < 0 || index > 5) return;
+    this.state.muteGroups[index] = !!on;
+    this.notify();
+  }
+
   toggleMuteGroup(index) {
+    if (index < 0 || index > 5) return;
     this.state.muteGroups[index] = !this.state.muteGroups[index];
+    this.notify();
+  }
+
+  setChannelMuteGroupBit(chIdx, mgIdx, on) {
+    if (mgIdx < 0 || mgIdx > 5) return;
+    const ch = this.state.channels[chIdx];
+    if (!ch) return;
+    ch.mgMask = ch.mgMask || 0;
+    if (on) ch.mgMask |= (1 << mgIdx);
+    else ch.mgMask &= ~(1 << mgIdx);
+    this.notify();
+  }
+
+  toggleChannelMuteGroupBit(chIdx, mgIdx) {
+    if (mgIdx < 0 || mgIdx > 5) return;
+    const ch = this.state.channels[chIdx];
+    if (!ch) return;
+    ch.mgMask = ch.mgMask || 0;
+    ch.mgMask ^= (1 << mgIdx);
     this.notify();
   }
 

@@ -112,7 +112,8 @@ export class ChannelStripComponent {
   _updateRootClass() {
     if (!this.el) return;
     const isSelected = mixerState.state.selectedChannelId === this.ch.id;
-    this.el.className = `channel-strip ${isSelected ? 'selected' : ''} ${this.ch.mute ? 'muted' : ''}`;
+    const isEffectivelyMuted = mixerState.isChannelEffectivelyMuted(this.ch);
+    this.el.className = `channel-strip ${isSelected ? 'selected' : ''} ${isEffectivelyMuted ? 'muted' : ''}`;
   }
 
   _bindEvents() {
