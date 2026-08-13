@@ -20,11 +20,17 @@ function createWindow() {
       contextIsolation: true,
       sandbox: true,
       preload: path.join(__dirname, 'preload.js'),
-      webSecurity: false,
+      webSecurity: true,
       v8CacheOptions: 'bypassHeatCheck',
       backgroundThrottling: false
     },
     icon: path.join(app.getAppPath(), 'assets', 'icon.icns')
+  });
+
+  // Harden navigation / popups / permissions
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith('file://')) e.preventDefault();
   });
 
   // Load the main HTML file cleanly using app.getAppPath()
@@ -107,11 +113,16 @@ function buildMenu() {
 
 app.whenReady().then(() => {
   const { session } = require('electron');
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({
       responseHeaders: {
         ...details.responseHeaders,
-        'Content-Security-Policy': ["default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'"]
+        'Content-Security-Policy': [
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+          "img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; " +
+          "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+        ]
       }
     });
   });
@@ -128,21 +139,51 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-// IPC handlers for file dialogs (scene save/load)
-ipcMain.handle('dialog-save-scene', async () => {
+// IPC handlers for scene file save/load (main process owns filesystem I/O)
+const fs = require('fs');
+
+ipcMain.handle('dialog-save-scene', async (_event, payload = {}) => {
   const result = await dialog.showSaveDialog(mainWindow, {
     title: 'Save Scene File',
-    defaultPath: 'my_scene.x32scene',
-    filters: [{ name: 'X32 Scene Files', extensions: ['x32scene', 'json'] }]
+    defaultPath: payload.defaultPath || 'my_scene.scn',
+    filters: [
+      { name: 'X32 Scene (.scn)', extensions: ['scn'] },
+      { name: 'X32 Scene (legacy)', extensions: ['x32scene'] },
+      { name: 'All Files', extensions: ['*'] }
+    ]
   });
-  return result;
+  if (result.canceled || !result.filePath) {
+    return { ok: false, canceled: true };
+  }
+  try {
+    let filePath = result.filePath;
+    if (!/\.(scn|x32scene)$/i.test(filePath)) {
+      filePath = `${filePath}.scn`;
+    }
+    const content = typeof payload.content === 'string' ? payload.content : '';
+    await fs.promises.writeFile(filePath, content, 'utf8');
+    return { ok: true, path: filePath };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
 });
 
 ipcMain.handle('dialog-open-scene', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Load Scene File',
-    filters: [{ name: 'X32 Scene Files', extensions: ['x32scene', 'json'] }],
+    filters: [
+      { name: 'X32 Scene Files', extensions: ['scn', 'x32scene', 'json'] }
+    ],
     properties: ['openFile']
   });
-  return result;
+  if (result.canceled || !result.filePaths?.[0]) {
+    return { ok: false, canceled: true };
+  }
+  try {
+    const filePath = result.filePaths[0];
+    const text = await fs.promises.readFile(filePath, 'utf8');
+    return { ok: true, path: filePath, name: path.basename(filePath), text };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
 });

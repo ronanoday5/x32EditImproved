@@ -127,6 +127,7 @@ export class MixerStateEngine {
         mainSt: true,
         mainM: false,
         dcaMask: i < 8 ? 1 : (i >= 24 ? 2 : 0),
+        mgMask: 0,
         meters: { peak: 0.0, rms: 0.0, grGate: 0.0, grComp: 0.0 }
       })),
 
@@ -209,7 +210,13 @@ export class MixerStateEngine {
     this._pendingNotify = true;
     queueMicrotask(() => {
       this._pendingNotify = false;
-      this.listeners.forEach((listener) => listener(this.state));
+      for (const listener of [...this.listeners]) {
+        try {
+          listener(this.state);
+        } catch (err) {
+          console.error('mixerState listener error:', err);
+        }
+      }
     });
   }
 
@@ -274,12 +281,24 @@ export class MixerStateEngine {
   }
 
   /**
-   * Update a specific property in mixer state
+   * Update a strip by id across channels, busses, and DCAs.
    */
   updateChannel(channelId, patch) {
     const ch = this.state.channels.find((c) => c.id === channelId);
     if (ch) {
       Object.assign(ch, patch);
+      this.notify();
+      return;
+    }
+    const bus = this.state.busses.find((b) => b.id === channelId);
+    if (bus) {
+      Object.assign(bus, patch);
+      this.notify();
+      return;
+    }
+    const dca = this.state.dcas.find((d) => d.id === channelId);
+    if (dca) {
+      Object.assign(dca, patch);
       this.notify();
     }
   }
@@ -296,6 +315,18 @@ export class MixerStateEngine {
     const dca = this.state.dcas.find((d) => d.id === dcaId);
     if (dca) {
       Object.assign(dca, patch);
+      this.notify();
+    }
+  }
+
+  updateSelectedStrip(patch) {
+    const { target, kind } = this.getSelectedStrip();
+    if (!target) return;
+    if (kind === 'ch') this.updateChannel(target.id, patch);
+    else if (kind === 'bus') this.updateBus(target.id, patch);
+    else if (kind === 'dca') this.updateDca(target.id, patch);
+    else if (kind === 'main') {
+      Object.assign(this.state.mainSt, patch);
       this.notify();
     }
   }
@@ -336,20 +367,32 @@ export class MixerStateEngine {
   getChannelObj(chId) {
     if (!this.state || !Array.isArray(this.state.channels)) return null;
     if (typeof chId === 'number') {
-      return this.state.channels.find((c) => c.id === chId || c.id === `ch-${chId}`) || this.state.channels[chId - 1];
+      return this.state.channels.find((c) => c.id === `ch-${chId}`) || this.state.channels[chId - 1] || null;
     }
-    const num = parseInt(String(chId).replace(/\D/g, ''), 10);
-    return (
-      this.state.channels.find((c) => c.id === chId || c.id === num) ||
-      (num > 0 ? this.state.channels[num - 1] : this.state.channels[0])
-    );
+    const asStr = String(chId);
+    return this.state.channels.find((c) => c.id === asStr) || null;
   }
 
+  /**
+   * Resolve the currently selected strip across channels, busses, DCAs, and main.
+   */
+  getSelectedStrip() {
+    const id = this.state.selectedChannelId;
+    const ch = this.state.channels.find((c) => c.id === id);
+    if (ch) return { target: ch, kind: 'ch' };
+    const bus = this.state.busses.find((b) => b.id === id);
+    if (bus) return { target: bus, kind: 'bus' };
+    const dca = this.state.dcas.find((d) => d.id === id);
+    if (dca) return { target: dca, kind: 'dca' };
+    if (this.state.mainSt && (this.state.mainSt.id === id || id === 'main-st')) {
+      return { target: this.state.mainSt, kind: 'main' };
+    }
+    return { target: this.state.channels[0], kind: 'ch' };
+  }
+
+  /** @deprecated Prefer getSelectedStrip(); returns the selected strip target of any kind. */
   getSelectedChannelObj() {
-    return (
-      this.state.channels.find((c) => c.id === this.state.selectedChannelId) ||
-      this.state.channels[0]
-    );
+    return this.getSelectedStrip().target;
   }
 
   getState() {

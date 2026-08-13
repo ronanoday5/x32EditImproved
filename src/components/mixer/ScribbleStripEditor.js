@@ -3,6 +3,7 @@
    ========================================================================== */
 
 import { mixerState } from '../../core/mixerState.js';
+import { escapeHtml, setInputValue } from '../../core/domSafe.js';
 
 export class ScribbleStripEditorModal {
   constructor(modalOverlayEl) {
@@ -47,7 +48,7 @@ export class ScribbleStripEditorModal {
     this.overlay.innerHTML = `
       <div class="modal-card">
         <div class="modal-header">
-          <div class="modal-title">Edit Scribble Strip - CH ${ch.num}</div>
+          <div class="modal-title">Edit Scribble Strip - CH ${escapeHtml(ch.num)}</div>
           <button class="close-btn" id="modal-close-btn">✕</button>
         </div>
 
@@ -55,7 +56,7 @@ export class ScribbleStripEditorModal {
           <!-- Text Name Input -->
           <div style="display:flex; flex-direction:column; gap:4px">
             <label style="font-size:11px; font-weight:700; color:var(--text-muted)">CHANNEL NAME</label>
-            <input type="text" id="scribble-name-input" value="${ch.name}" 
+            <input type="text" id="scribble-name-input"
                    style="background:var(--bg-surface-2); border:1px solid var(--border-accent); color:#fff; padding:8px 12px; border-radius:6px; font-weight:700; font-size:14px">
           </div>
 
@@ -67,7 +68,7 @@ export class ScribbleStripEditorModal {
                 <div class="color-swatch ${ch.color === c.id ? 'selected' : ''}" 
                      data-color-id="${c.id}" 
                      style="background-color: var(--color-strip-${c.id % 8}); color: ${c.id >= 8 ? '#000' : 'inherit'}; border: ${c.id >= 8 ? '2px solid #fff' : 'none'};">
-                  ${c.name}
+                  ${escapeHtml(c.name)}
                 </div>
               `).join('')}
             </div>
@@ -81,6 +82,7 @@ export class ScribbleStripEditorModal {
       </div>
     `;
 
+    setInputValue(this.overlay.querySelector('#scribble-name-input'), ch.name || '');
     this.bindEvents();
   }
 

@@ -7,6 +7,7 @@
     "start": "node scripts/patch-electron-gatekeeper.js && npm run bundle && electron .",
     "dev": "node scripts/patch-electron-gatekeeper.js && npm run bundle && electron . --dev",
     "bundle": "esbuild src/main.js --bundle --outfile=src/bundle.js --format=iife --target=chrome120",
+    "verify:scn": "node scripts/verify-scn-export.mjs",
     "build": "node scripts/build-clean.js",
     "build:x64": "npm run bundle && electron-builder --mac --x64",
     "build:universal": "npm run bundle && electron-builder --mac --universal",

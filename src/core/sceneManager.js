@@ -1,432 +1,389 @@
 import { mixerState } from './mixerState.js';
+import {
+  buildScnText,
+  validateScnStructure,
+  toSCNRouting,
+  fromSCNRouting,
+  linToDbStr,
+  dbStrToLin,
+  formatFreq,
+  parseFreq,
+  eqTypeToScn,
+  scnEqTypeToApp,
+  escapeScnName
+} from './scnExport.js';
+import { FileParser } from './fileParser.js';
 
 const COLORS = ['OFF', 'RD', 'GN', 'YE', 'BL', 'MG', 'CY', 'WH', 'OFFi', 'RDi', 'GNi', 'YEi', 'BLi', 'MGi', 'CYi', 'WHi'];
 
-function toSCNRouting(routingStr) {
-    if (!routingStr) return '';
-    return routingStr
-        .replace(/LOCAL/g, 'AN')
-        .replace(/AES-A/g, 'A')
-        .replace(/AES-B/g, 'B');
-}
-
-function fromSCNRouting(routingStr) {
-    if (!routingStr) return '';
-    if (routingStr.startsWith('AN')) return routingStr.replace('AN', 'LOCAL');
-    if (routingStr.startsWith('A') && !routingStr.startsWith('AUX') && !routingStr.startsWith('AES')) return routingStr.replace('A', 'AES-A');
-    if (routingStr.startsWith('B') && !routingStr.startsWith('BUS')) return routingStr.replace('B', 'AES-B');
-    return routingStr;
-}
-
-function linToDbStr(val) {
-    if (val <= 0) return '-oo';
-    if (val < 0.25) {
-        const db = -60 + (val / 0.25) * 30;
-        let s = db.toFixed(1);
-        return s === '-0.0' ? '0.0' : s;
-    } else if (val < 0.5) {
-        const db = -30 + ((val - 0.25) / 0.25) * 15;
-        let s = db.toFixed(1);
-        return s === '-0.0' ? '0.0' : (db > 0 ? '+' + s : s);
-    } else if (val < 0.75) {
-        const db = -15 + ((val - 0.5) / 0.25) * 15;
-        let s = db.toFixed(1);
-        return s === '-0.0' ? '0.0' : (db > 0 ? '+' + s : s);
-    } else {
-        const db = ((val - 0.75) / 0.25) * 10;
-        let s = db.toFixed(1);
-        return s === '0.0' ? '0.0' : (db > 0 ? '+' + s : s);
-    }
-}
-
-function dbStrToLin(str) {
-    if (str === '-oo') return 0.0;
-    const db = parseFloat(str);
-    if (isNaN(db) || db <= -60) return 0.0;
-    if (db < -30) return (db + 60) / 30 * 0.25;
-    if (db < -15) return 0.25 + (db + 30) / 15 * 0.25;
-    if (db < 0) return 0.5 + (db + 15) / 15 * 0.25;
-    return 0.75 + (db) / 10 * 0.25;
-}
-
-function formatFreq(f) {
-    if (f >= 1000) {
-        return (f / 1000).toFixed(2).replace('.', 'k');
-    }
-    return f.toFixed(1);
-}
-
-function parseFreq(str) {
-    if (str.includes('k')) {
-        return parseFloat(str.replace('k', '.')) * 1000;
-    }
-    return parseFloat(str);
-}
-
 class SceneManager {
-    constructor() {
-        this.storageKey = 'x32_scenes';
+  constructor() {
+    this.storageKey = 'x32_scenes';
+  }
+
+  getScenes() {
+    try {
+      if (typeof localStorage === 'undefined') return Array(100).fill(null);
+      const scenes = localStorage.getItem(this.storageKey);
+      return scenes ? JSON.parse(scenes) : Array(100).fill(null);
+    } catch (e) {
+      return Array(100).fill(null);
+    }
+  }
+
+  saveScenes(scenes) {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(this.storageKey, JSON.stringify(scenes));
+  }
+
+  saveScene(idx, name) {
+    const scenes = this.getScenes();
+    if (idx >= 0 && idx < 100) {
+      scenes[idx] = {
+        name: name || `Scene ${String(idx).padStart(2, '0')}`,
+        state: JSON.parse(JSON.stringify(mixerState.getState()))
+      };
+      this.saveScenes(scenes);
+    }
+  }
+
+  loadScene(idx) {
+    const scenes = this.getScenes();
+    const scene = scenes[idx];
+    if (scene && scene.state) {
+      mixerState.updateState(scene.state);
+    }
+  }
+
+  getSceneList() {
+    return this.getScenes().map((s, i) => ({
+      index: i,
+      id: String(i).padStart(2, '0'),
+      name: s ? s.name : ''
+    }));
+  }
+
+  /**
+   * Build SCN text from live mixer state + optional slot name.
+   */
+  buildScnText(idx = 0, options = {}) {
+    const state = options.state || mixerState.getState();
+    const scene = this.getScenes()[idx] || {};
+    const name = options.name || scene.name || `Scene_${String(idx).padStart(2, '0')}`;
+    return buildScnText(state, { name, notes: options.notes || '' });
+  }
+
+  /**
+   * Export native Behringer X32 .scn file format.
+   * @param {number} idx scene slot index (for name)
+   * @param {{ download?: boolean, state?: object, name?: string }} options
+   */
+  exportToSCN(idx, options = {}) {
+    const download = options.download !== false;
+    const scene = this.getScenes()[idx] || { name: `Scene_${String(idx).padStart(2, '0')}` };
+    const scnText = this.buildScnText(idx, options);
+
+    const validation = validateScnStructure(scnText);
+    if (!validation.ok) {
+      const err = new Error(`SCN validation failed: ${validation.errors.join('; ')}`);
+      err.validation = validation;
+      throw err;
     }
 
-    getScenes() {
+    if (download) {
+      this._downloadBlob(scnText, scene.name || options.name || 'scene');
+    }
+    return scnText;
+  }
+
+  _downloadBlob(scnText, rawName) {
+    const blob = new Blob([scnText], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${String(rawName || 'scene').replace(/[^a-zA-Z0-9_-]/g, '_')}.scn`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  /**
+   * Export current mixer state as .scn via Electron dialog when available, else Blob download.
+   * Fails closed if structural validation fails.
+   */
+  async exportCurrentScene(idx = 0) {
+    const scenes = this.getScenes();
+    const scene = scenes[idx] || { name: `Scene_${String(idx).padStart(2, '0')}` };
+    let text;
+    try {
+      text = this.buildScnText(idx);
+    } catch (err) {
+      console.error('SCN build failed:', err);
+      throw err;
+    }
+
+    const validation = validateScnStructure(text);
+    if (!validation.ok) {
+      const message = `SCN validation failed: ${validation.errors.join('; ')}`;
+      console.error(message, validation.errors);
+      throw new Error(message);
+    }
+
+    const defaultPath = `${String(scene.name || 'scene').replace(/[^a-zA-Z0-9_-]/g, '_')}.scn`;
+
+    if (typeof window !== 'undefined' && window.electronAPI?.saveSceneText) {
+      const result = await window.electronAPI.saveSceneText({
+        defaultPath,
+        content: text
+      });
+      if (result?.canceled) return { ok: false, canceled: true };
+      if (!result?.ok) throw new Error(result?.error || 'Failed to write scene file');
+      return { ok: true, path: result.path, validation };
+    }
+
+    this._downloadBlob(text, scene.name || 'scene');
+    return { ok: true, validation };
+  }
+
+  async importSceneFromDialog() {
+    if (typeof window !== 'undefined' && window.electronAPI?.openSceneText) {
+      const result = await window.electronAPI.openSceneText();
+      if (result?.canceled) return { ok: false, canceled: true };
+      if (!result?.ok) return { ok: false, error: result?.error || 'Open failed' };
+      return this.importFromSCNFile(result.text);
+    }
+
+    return new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.scn,text/plain';
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) {
+          resolve({ ok: false, canceled: true });
+          return;
+        }
         try {
-            const scenes = localStorage.getItem(this.storageKey);
-            return scenes ? JSON.parse(scenes) : Array(100).fill(null);
+          const text = await file.text();
+          resolve(this.importFromSCNFile(text));
         } catch (e) {
-            return Array(100).fill(null);
+          resolve({ ok: false, error: e.message });
         }
+      };
+      input.click();
+    });
+  }
+
+  /**
+   * Parse native Behringer X32 .scn file text into a mixer state patch.
+   */
+  parseSCNText(scnText) {
+    const lines = String(scnText || '').split(/\r?\n/);
+    const newState = JSON.parse(JSON.stringify(mixerState.getState()));
+    if (!Array.isArray(newState.muteGroups)) {
+      newState.muteGroups = [false, false, false, false, false, false];
+    }
+    if (!newState.routing) {
+      newState.routing = {
+        inputs: { block1: 'LOCAL1-8', block2: 'LOCAL9-16', block3: 'LOCAL17-24', block4: 'LOCAL25-32' },
+        aes50a: ['OUT1-8', 'OUT9-16', 'OUT1-8', 'OUT9-16', 'P161-8', 'P169-16'],
+        aes50b: ['OUT1-8', 'OUT9-16', 'OUT9-16', 'OUT9-16', 'P161-8', 'P169-16'],
+        card: ['LOCAL1-8', 'LOCAL9-16', 'LOCAL17-24', 'LOCAL25-32'],
+        out: ['OUT1-4', 'OUT5-8', 'OUT9-12', 'OUT13-16'],
+        matrix: Array(128).fill(null).map(() => Array(32).fill(false)),
+        hardwarePorts: {
+          localOut: ['OUT1-4', 'OUT5-8', 'OUT9-12', 'OUT13-16'],
+          aes50aOut: ['OUT1-8', 'OUT9-16', 'P161-8', 'P169-16'],
+          aes50bOut: ['OUT1-8', 'OUT9-16', 'P161-8', 'P169-16'],
+          cardOut: ['LOCAL1-8', 'LOCAL9-16', 'LOCAL17-24', 'LOCAL25-32']
+        }
+      };
     }
 
-    saveScenes(scenes) {
-        localStorage.setItem(this.storageKey, JSON.stringify(scenes));
+    lines.forEach((raw) => {
+      const line = raw.trim();
+      if (!line) return;
+
+      if (line.startsWith('/config/mute')) {
+        const parts = line.split(/\s+/).slice(1);
+        for (let i = 0; i < 6; i++) {
+          if (parts[i] !== undefined) newState.muteGroups[i] = parts[i] === 'ON';
+        }
+      } else if (line.startsWith('/config/routing/IN')) {
+        const parts = line.split(/\s+/);
+        if (parts.length >= 5) {
+          newState.routing.inputs = {
+            block1: fromSCNRouting(parts[1]),
+            block2: fromSCNRouting(parts[2]),
+            block3: fromSCNRouting(parts[3]),
+            block4: fromSCNRouting(parts[4])
+          };
+        }
+      } else if (line.startsWith('/config/routing/AES50A')) {
+        const parts = line.split(/\s+/).slice(1);
+        if (parts.length >= 6) newState.routing.aes50a = parts.map(fromSCNRouting);
+      } else if (line.startsWith('/config/routing/AES50B')) {
+        const parts = line.split(/\s+/).slice(1);
+        if (parts.length >= 6) newState.routing.aes50b = parts.map(fromSCNRouting);
+      } else if (line.startsWith('/config/routing/CARD')) {
+        const parts = line.split(/\s+/).slice(1);
+        if (parts.length >= 4) newState.routing.card = parts.map(fromSCNRouting);
+      } else if (line.startsWith('/config/routing/OUT')) {
+        const parts = line.split(/\s+/).slice(1);
+        if (parts.length >= 4) newState.routing.out = parts.map(fromSCNRouting);
+      } else if (line.startsWith('/ch/')) {
+        const parts = line.split(/\s+/);
+        const pathParts = parts[0].split('/');
+        const chIdx = parseInt(pathParts[2], 10) - 1;
+        if (!(chIdx >= 0 && chIdx < 32 && newState.channels[chIdx])) return;
+        const ch = newState.channels[chIdx];
+        if (!ch.preamp) ch.preamp = {};
+        if (!ch.eq) ch.eq = { on: true, bands: [] };
+        if (!ch.eq.bands) ch.eq.bands = [];
+
+        if (pathParts[3] === 'config') {
+          const matchName = line.match(/"([^"]*)"/);
+          if (matchName) ch.name = matchName[1];
+          const tokens = parts.slice(1).filter((t) => !t.startsWith('"') && t !== matchName?.[0]);
+          // config: "name" icon color source — after quote removal, remaining tokens
+          const afterQuote = line.replace(/"[^"]*"/, '').trim().split(/\s+/).slice(1);
+          if (afterQuote.length >= 2) {
+            const cIdx = COLORS.indexOf(afterQuote[1]);
+            if (cIdx >= 0) ch.color = cIdx;
+          }
+          if (afterQuote.length >= 3) {
+            const src = parseInt(afterQuote[2], 10);
+            if (!Number.isNaN(src)) ch.source = src;
+          }
+          if (afterQuote.length >= 1) {
+            const icon = parseInt(afterQuote[0], 10);
+            if (!Number.isNaN(icon)) ch.icon = icon;
+          }
+        } else if (pathParts[3] === 'preamp') {
+          // gainDb invert phantom slope hpf
+          const gainDb = parseFloat(parts[1]);
+          if (!Number.isNaN(gainDb)) ch.preamp.gain = Math.max(0, Math.min(1, (gainDb + 12) / 72));
+          ch.preamp.invert = parts[2] === 'ON';
+          ch.preamp.phantom = parts[3] === 'ON';
+          if (parts[4]) ch.preamp.hpSlope = parseInt(parts[4], 10) || ch.preamp.hpSlope;
+          if (parts[5]) ch.preamp.hpfFreq = parseFloat(parts[5]) || ch.preamp.hpfFreq;
+          ch.preamp.hpfOn = true;
+        } else if (pathParts[3] === 'eq' && pathParts.length === 4) {
+          ch.eq.on = parts[1] !== 'OFF';
+        } else if (pathParts[3] === 'eq' && pathParts.length === 5) {
+          const bandIdx = parseInt(pathParts[4], 10) - 1;
+          if (bandIdx >= 0 && bandIdx < 4) {
+            if (!ch.eq.bands[bandIdx]) ch.eq.bands[bandIdx] = { type: 'peq', freq: 100, gain: 0, q: 2 };
+            ch.eq.bands[bandIdx].type = scnEqTypeToApp(parts[1]);
+            ch.eq.bands[bandIdx].freq = parseFreq(parts[2]);
+            ch.eq.bands[bandIdx].gain = parseFloat(parts[3]) || 0;
+            if (parts[4]) ch.eq.bands[bandIdx].q = parseFloat(parts[4]) || ch.eq.bands[bandIdx].q;
+          }
+        } else if (pathParts[3] === 'mix' && pathParts.length === 4) {
+          ch.mute = parts[1] === 'OFF';
+          ch.fader = dbStrToLin(parts[2]);
+          if (parts[3]) ch.mainSt = parts[3] !== 'OFF';
+          if (parts[4]) {
+            const panTok = parts[4];
+            ch.pan = parseInt(panTok.replace('+', ''), 10) || 0;
+          }
+          if (parts[5]) ch.mainM = parts[5] === 'ON';
+        } else if (pathParts[3] === 'mix' && pathParts.length === 5) {
+          const sendIdx = parseInt(pathParts[4], 10) - 1;
+          if (ch.sends && sendIdx >= 0 && sendIdx < ch.sends.length) {
+            // ON level pan PREPOST — level is usually parts[2]
+            const levelTok = parts[2] === 'ON' ? parts[3] : parts[2];
+            ch.sends[sendIdx] = dbStrToLin(levelTok);
+          }
+        } else if (pathParts[3] === 'grp') {
+          const dcaStr = parts[1];
+          if (dcaStr && dcaStr.startsWith('%')) ch.dcaMask = parseInt(dcaStr.substring(1), 2);
+          const mgStr = parts[2];
+          if (mgStr && mgStr.startsWith('%')) ch.mgMask = parseInt(mgStr.substring(1), 2) & 0x3f;
+        }
+      } else if (line.startsWith('/bus/')) {
+        const parts = line.split(/\s+/);
+        const pathParts = parts[0].split('/');
+        const busIdx = parseInt(pathParts[2], 10) - 1;
+        if (!(busIdx >= 0 && busIdx < 16 && newState.busses[busIdx])) return;
+        const bus = newState.busses[busIdx];
+        if (pathParts[3] === 'config') {
+          const matchName = line.match(/"([^"]*)"/);
+          if (matchName) bus.name = matchName[1];
+        } else if (pathParts[3] === 'mix' && pathParts.length === 4) {
+          bus.mute = parts[1] === 'OFF';
+          bus.fader = dbStrToLin(parts[2]);
+        }
+      } else if (/^\/main\/st\/mix(?:\s|$)/.test(line)) {
+        const parts = line.split(/\s+/);
+        if (newState.mainSt) {
+          newState.mainSt.mute = parts[1] === 'OFF';
+          newState.mainSt.fader = dbStrToLin(parts[2]);
+          if (parts[3]) {
+            newState.mainSt.pan = parseInt(String(parts[3]).replace('+', ''), 10) || 0;
+          }
+        }
+      } else if (line.startsWith('/dca/')) {
+        const parts = line.split(/\s+/);
+        const pathParts = parts[0].split('/');
+        const dcaIdx = parseInt(pathParts[2], 10) - 1;
+        if (!(dcaIdx >= 0 && dcaIdx < 8 && newState.dcas[dcaIdx])) return;
+        const dca = newState.dcas[dcaIdx];
+        if (pathParts.length === 3) {
+          // /dca/N ON/OFF fader
+          dca.mute = parts[1] === 'OFF';
+          dca.fader = dbStrToLin(parts[2]);
+        } else if (pathParts[3] === 'config') {
+          const matchName = line.match(/"([^"]*)"/);
+          if (matchName) dca.name = matchName[1];
+          const after = line.replace(/"[^"]*"/, '').trim().split(/\s+/).slice(1);
+          if (after[1]) {
+            const cIdx = COLORS.indexOf(after[1]);
+            if (cIdx >= 0) dca.color = cIdx;
+          }
+        }
+      }
+    });
+
+    return newState;
+  }
+
+  importFromSCNFile(fileText) {
+    try {
+      const headerCheck = FileParser.validateAndParseSCN(fileText);
+      // Allow import even if structure is slightly incomplete (older files), but log errors
+      if (!headerCheck.ok && headerCheck.errors?.some((e) => /header/i.test(e))) {
+        throw new Error(headerCheck.error || 'Invalid SCN header');
+      }
+      if (!headerCheck.ok) {
+        console.warn('SCN structure warnings:', headerCheck.errors);
+      }
+      const newState = this.parseSCNText(fileText);
+      if (newState) {
+        mixerState.updateState(newState);
+        return { ok: true, warnings: headerCheck.ok ? [] : headerCheck.errors };
+      }
+      return { ok: false, error: 'Parse produced no state' };
+    } catch (e) {
+      console.error('Error importing SCN file:', e);
+      return { ok: false, error: e.message };
     }
-
-    saveScene(idx, name) {
-        const scenes = this.getScenes();
-        if (idx >= 0 && idx < 100) {
-            scenes[idx] = {
-                name: name || `Scene ${String(idx).padStart(2, '0')}`,
-                state: JSON.parse(JSON.stringify(mixerState.getState()))
-            };
-            this.saveScenes(scenes);
-        }
-    }
-
-    loadScene(idx) {
-        const scenes = this.getScenes();
-        const scene = scenes[idx];
-        if (scene && scene.state) {
-            mixerState.updateState(scene.state);
-        }
-    }
-
-    getSceneList() {
-        return this.getScenes().map((s, i) => ({
-            index: i,
-            id: String(i).padStart(2, '0'),
-            name: s ? s.name : ''
-        }));
-    }
-
-    /**
-     * Export native Behringer X32 .scn file format
-     */
-    exportToSCN(idx) {
-        const state = mixerState.getState();
-        const scene = this.getScenes()[idx] || { name: `Scene_${String(idx).padStart(2, '0')}` };
-
-        let scnText = `#2.7# "${scene.name}" "" %000000000 1\n`;
-        scnText += `/config/chlink OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF\n`;
-        scnText += `/config/auxlink OFF OFF OFF OFF\n`;
-        scnText += `/config/fxlink OFF OFF OFF OFF\n`;
-        scnText += `/config/buslink OFF OFF OFF OFF OFF OFF OFF OFF\n`;
-        scnText += `/config/mtxlink OFF OFF OFF\n`;
-        scnText += `/config/mute OFF OFF OFF OFF OFF OFF\n`;
-        scnText += `/config/linkcfg ON ON ON ON\n`;
-        scnText += `/config/mono LR+M ON\n`;
-        scnText += `/config/solo   0.0 AUX78 0.0 PFL PFL PFL ON OFF ON -22 OFF OFF OFF   0.3 OFF OFF OFF\n`;
-        scnText += `/config/talk ON EXT\n`;
-        scnText += `/config/talk/A -12.0 OFF OFF %000000000000000001\n`;
-        scnText += `/config/talk/B -12.0 ON OFF %000000000010000000\n`;
-        scnText += `/config/osc -40.0 100.2 1k00 F1 PINK 17\n`;
-
-        const r = state.routing || {};
-        const inB = r.inputs || { block1: 'LOCAL1-8', block2: 'LOCAL9-16', block3: 'LOCAL17-24', block4: 'LOCAL25-32' };
-        scnText += `/config/routing/IN ${toSCNRouting(inB.block1)} ${toSCNRouting(inB.block2)} ${toSCNRouting(inB.block3)} ${toSCNRouting(inB.block4)} AUX1-4\n`;
-        scnText += `/config/routing/AES50A ${(r.aes50a || ['OUT1-8', 'OUT9-16', 'OUT1-8', 'OUT9-16', 'P161-8', 'P169-16']).map(toSCNRouting).join(' ')}\n`;
-        scnText += `/config/routing/AES50B ${(r.aes50b || ['OUT1-8', 'OUT9-16', 'OUT9-16', 'OUT9-16', 'P161-8', 'P169-16']).map(toSCNRouting).join(' ')}\n`;
-        scnText += `/config/routing/CARD ${(r.card || ['LOCAL1-8', 'LOCAL9-16', 'LOCAL17-24', 'LOCAL25-32']).map(toSCNRouting).join(' ')}\n`;
-        scnText += `/config/routing/OUT ${(r.out || ['OUT1-4', 'OUT5-8', 'OUT9-12', 'OUT13-16']).map(toSCNRouting).join(' ')}\n`;
-        scnText += `/config/routing/PLAY AN1-8 AN1-8 AN1-8 AN1-8 AUX1-4\n`;
-        scnText += `/config/routing REC\n`;
-        scnText += `/config/userctrl/A MG\n`;
-        scnText += `/config/userctrl/A/enc "X000" "X100" "X201" "X300"\n`;
-        scnText += `/config/userctrl/A/btn "O40" "X100" "X201" "X300" "P0051" "P0052" "P0053" "P0054"\n`;
-        scnText += `/config/userctrl/B GN\n`;
-        scnText += `/config/userctrl/B/enc "DG" "DJ" "DK" "DL"\n`;
-        scnText += `/config/userctrl/B/btn "P0010" "P0011" "P0012" "P0013" "P0000" "P0000" "P0000" "P0000"\n`;
-        scnText += `/config/userctrl/C BL\n`;
-        scnText += `/config/userctrl/C/enc "" "-" "-" "-"\n`;
-        scnText += `/config/userctrl/C/btn "-" "-" "-" "-" "S200" "S201" "S202" "-"\n`;
-        scnText += `/config/tape 0.0 0.0 ON\n`;
-        scnText += `/config/amixenable OFF OFF\n`;
-
-        state.channels.forEach((ch, i) => {
-            const chNum = String(i + 1).padStart(2, '0');
-            const colIdx = ch.color !== undefined ? ch.color : 0;
-            scnText += `/ch/${chNum}/config "${ch.name || ''}" ${ch.icon || 1} ${COLORS[colIdx] || 'OFF'} ${i+1}\n`;
-            scnText += `/ch/${chNum}/delay OFF   0.3\n`;
-            scnText += `/ch/${chNum}/preamp +0.0 OFF OFF 24  79\n`;
-            scnText += `/ch/${chNum}/gate ON EXP4 -46.5 27.0 20  100  576 0\n`;
-            scnText += `/ch/${chNum}/gate/filter OFF 3.0 1k39\n`;
-            scnText += `/ch/${chNum}/dyn ON COMP PEAK LIN -26.0 3.0 2 8.00 71 0.03  538 POST 0 100 OFF\n`;
-            scnText += `/ch/${chNum}/dyn/filter ON 3.0 1k17\n`;
-            scnText += `/ch/${chNum}/insert OFF POST OFF\n`;
-            scnText += `/ch/${chNum}/eq ON\n`;
-            
-            if (ch.eq && ch.eq.bands) {
-                ch.eq.bands.forEach((band, bIdx) => {
-                    if (bIdx < 4) {
-                        const bandGain = band.gain || 0;
-                        scnText += `/ch/${chNum}/eq/${bIdx+1} PEQ ${formatFreq(band.freq || 100)} ${bandGain > 0 ? '+'+bandGain.toFixed(2) : bandGain.toFixed(2)} ${(band.q || 2.0).toFixed(1)}\n`;
-                    }
-                });
-            } else {
-                for (let j = 1; j <= 4; j++) scnText += `/ch/${chNum}/eq/${j} PEQ 100.0 +0.00 2.0\n`;
-            }
-            
-            const dbVal = linToDbStr(ch.fader || 0.0);
-            scnText += `/ch/${chNum}/mix ${ch.mute ? 'OFF' : 'ON'}  ${dbVal} ON +0 OFF   -oo\n`;
-            
-            if (ch.sends) {
-                ch.sends.forEach((sendVal, sIdx) => {
-                    const sDb = linToDbStr(sendVal);
-                    scnText += `/ch/${chNum}/mix/${String(sIdx+1).padStart(2, '0')} ON   ${sDb} +0 POST\n`;
-                });
-            } else {
-                for (let j = 1; j <= 16; j++) scnText += `/ch/${chNum}/mix/${String(j).padStart(2, '0')} ON   -oo +0 POST\n`;
-            }
-            
-            let maskStr = ('00000000' + (ch.dcaMask || 0).toString(2)).slice(-8);
-            scnText += `/ch/${chNum}/grp %${maskStr} %000000\n`;
-            scnText += `/ch/${chNum}/automix OFF -12.0\n`;
-        });
-
-        for (let i = 1; i <= 8; i++) {
-            let n = String(i).padStart(2, '0');
-            scnText += `/auxin/${n}/config "" 1 OFF ${i}\n`;
-            scnText += `/auxin/${n}/preamp +0.0 OFF OFF 24  79\n`;
-            scnText += `/auxin/${n}/eq OFF\n`;
-            for (let j = 1; j <= 4; j++) scnText += `/auxin/${n}/eq/${j} PEQ 100.0 +0.00 2.0\n`;
-            scnText += `/auxin/${n}/mix ON   -oo ON +0 OFF   -oo\n`;
-            for (let j = 1; j <= 16; j++) scnText += `/auxin/${n}/mix/${String(j).padStart(2, '0')} ON   -oo +0 POST\n`;
-            scnText += `/auxin/${n}/grp %00000000 %000000\n`;
-        }
-
-        for (let i = 1; i <= 8; i++) {
-            let n = String(i).padStart(2, '0');
-            scnText += `/fxrtn/${n}/config "" 1 OFF ${i}\n`;
-            scnText += `/fxrtn/${n}/eq OFF\n`;
-            for (let j = 1; j <= 4; j++) scnText += `/fxrtn/${n}/eq/${j} PEQ 100.0 +0.00 2.0\n`;
-            scnText += `/fxrtn/${n}/mix ON   -oo ON +0 OFF   -oo\n`;
-            for (let j = 1; j <= 16; j++) scnText += `/fxrtn/${n}/mix/${String(j).padStart(2, '0')} ON   -oo +0 POST\n`;
-            scnText += `/fxrtn/${n}/grp %00000000 %000000\n`;
-        }
-
-        for (let i = 1; i <= 16; i++) {
-            let n = String(i).padStart(2, '0');
-            scnText += `/bus/${n}/config "" 1 OFF ${i}\n`;
-            scnText += `/bus/${n}/dyn OFF COMP PEAK LIN -26.0 3.0 2 8.00 71 0.03  538 POST 0 100 OFF\n`;
-            scnText += `/bus/${n}/dyn/filter OFF 3.0 1k17\n`;
-            scnText += `/bus/${n}/insert OFF POST OFF\n`;
-            scnText += `/bus/${n}/eq OFF\n`;
-            for (let j = 1; j <= 6; j++) scnText += `/bus/${n}/eq/${j} PEQ 100.0 +0.00 2.0\n`;
-            scnText += `/bus/${n}/mix ON   -oo ON +0 OFF   -oo\n`;
-            for (let j = 1; j <= 6; j++) scnText += `/bus/${n}/mix/${String(j).padStart(2, '0')} ON   -oo +0 POST\n`;
-            scnText += `/bus/${n}/grp %00000000 %000000\n`;
-        }
-
-        for (let i = 1; i <= 6; i++) {
-            let n = String(i).padStart(2, '0');
-            scnText += `/mtx/${n}/config "" 1 OFF ${i}\n`;
-            scnText += `/mtx/${n}/preamp +0.0 OFF OFF 24  79\n`;
-            scnText += `/mtx/${n}/dyn OFF COMP PEAK LIN -26.0 3.0 2 8.00 71 0.03  538 POST 0 100 OFF\n`;
-            scnText += `/mtx/${n}/dyn/filter OFF 3.0 1k17\n`;
-            scnText += `/mtx/${n}/insert OFF POST OFF\n`;
-            scnText += `/mtx/${n}/eq OFF\n`;
-            for (let j = 1; j <= 6; j++) scnText += `/mtx/${n}/eq/${j} PEQ 100.0 +0.00 2.0\n`;
-            scnText += `/mtx/${n}/mix ON   -oo ON +0 OFF   -oo\n`;
-        }
-
-        scnText += `/main/st/config "" 1 OFF 1\n`;
-        scnText += `/main/st/dyn OFF COMP PEAK LIN -26.0 3.0 2 8.00 71 0.03  538 POST 0 100 OFF\n`;
-        scnText += `/main/st/dyn/filter OFF 3.0 1k17\n`;
-        scnText += `/main/st/insert OFF POST OFF\n`;
-        scnText += `/main/st/eq OFF\n`;
-        for (let j = 1; j <= 6; j++) scnText += `/main/st/eq/${j} PEQ 100.0 +0.00 2.0\n`;
-        scnText += `/main/st/mix ON   -oo ON +0 OFF   -oo\n`;
-        for (let j = 1; j <= 6; j++) scnText += `/main/st/mix/${String(j).padStart(2, '0')} ON   -oo +0 POST\n`;
-
-        scnText += `/main/m/config "" 1 OFF 1\n`;
-        scnText += `/main/m/dyn OFF COMP PEAK LIN -26.0 3.0 2 8.00 71 0.03  538 POST 0 100 OFF\n`;
-        scnText += `/main/m/dyn/filter OFF 3.0 1k17\n`;
-        scnText += `/main/m/insert OFF POST OFF\n`;
-        scnText += `/main/m/eq OFF\n`;
-        for (let j = 1; j <= 6; j++) scnText += `/main/m/eq/${j} PEQ 100.0 +0.00 2.0\n`;
-        scnText += `/main/m/mix ON   -oo ON +0 OFF   -oo\n`;
-        for (let j = 1; j <= 6; j++) scnText += `/main/m/mix/${String(j).padStart(2, '0')} ON   -oo +0 POST\n`;
-
-        if (state.dcas) {
-            state.dcas.forEach((dca, i) => {
-                const dbVal = linToDbStr(dca.fader || 0.0);
-                const colIdx = dca.color !== undefined ? dca.color : 0;
-                scnText += `/dca/${i+1} ${dca.mute ? 'OFF' : 'ON'} ${dbVal} "${dca.name || ''}" ${dca.icon || 1} ${COLORS[colIdx] || 'OFF'}\n`;
-            });
-        }
-
-        for (let i = 1; i <= 8; i++) scnText += `/fx/${i} HALL INS INS 0\n`;
-
-        for (let i = 1; i <= 16; i++) {
-            let n = String(i).padStart(2, '0');
-            scnText += `/outputs/main/${n} OFF OFF OFF OFF OFF OFF OFF\n`;
-        }
-        for (let i = 1; i <= 6; i++) {
-            let n = String(i).padStart(2, '0');
-            scnText += `/outputs/aux/${n} OFF OFF OFF\n`;
-        }
-        for (let i = 1; i <= 16; i++) {
-            let n = String(i).padStart(2, '0');
-            scnText += `/outputs/p16/${n} OFF OFF OFF OFF\n`;
-        }
-        for (let i = 1; i <= 2; i++) {
-            let n = String(i).padStart(2, '0');
-            scnText += `/outputs/aes/${n} OFF OFF OFF\n`;
-        }
-        for (let i = 1; i <= 2; i++) {
-            let n = String(i).padStart(2, '0');
-            scnText += `/outputs/rec/${n} OFF OFF\n`;
-        }
-        for (let i = 0; i <= 127; i++) {
-            let n = String(i).padStart(3, '0');
-            scnText += `/headamp/${n} 0.0 OFF\n`;
-        }
-
-        if (r.matrix) {
-            scnText += `#ROUTING_MATRIX_JSON# ${JSON.stringify(r.matrix)}\n`;
-        }
-        if (r.outputMatrix) {
-            scnText += `#OUTPUT_MATRIX_JSON# ${JSON.stringify(r.outputMatrix)}\n`;
-        }
-
-        const blob = new Blob([scnText], { type: 'text/plain' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${scene.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.scn`;
-        a.click();
-        URL.revokeObjectURL(url);
-    }
-
-    /**
-     * Parse native Behringer X32 .scn file text
-     */
-    parseSCNText(scnText) {
-        const lines = scnText.split('\n');
-        const newState = JSON.parse(JSON.stringify(mixerState.getState()));
-        if (!newState.routing) {
-            newState.routing = {
-                inputs: { block1: 'LOCAL1-8', block2: 'LOCAL9-16', block3: 'LOCAL17-24', block4: 'LOCAL25-32' },
-                aes50a: ['OUT1-8', 'OUT9-16', 'OUT1-8', 'OUT9-16', 'P161-8', 'P169-16'],
-                aes50b: ['OUT1-8', 'OUT9-16', 'OUT9-16', 'OUT9-16', 'P161-8', 'P169-16'],
-                card: ['LOCAL1-8', 'LOCAL9-16', 'LOCAL17-24', 'LOCAL25-32'],
-                out: ['OUT1-4', 'OUT5-8', 'OUT9-12', 'OUT13-16'],
-                matrix: Array(128).fill(null).map(() => Array(32).fill(false)),
-                hardwarePorts: {
-                    localOut: ['OUT1-4', 'OUT5-8', 'OUT9-12', 'OUT13-16'],
-                    aes50aOut: ['OUT1-8', 'OUT9-16', 'P161-8', 'P169-16'],
-                    aes50bOut: ['OUT1-8', 'OUT9-16', 'P161-8', 'P169-16'],
-                    cardOut: ['LOCAL1-8', 'LOCAL9-16', 'LOCAL17-24', 'LOCAL25-32']
-                }
-            };
-        }
-
-        lines.forEach(line => {
-            line = line.trim();
-            if (!line) return;
-            if (line.startsWith('/config/routing/IN')) {
-                const parts = line.split(/\s+/);
-                if (parts.length >= 5) {
-                    newState.routing.inputs = { block1: fromSCNRouting(parts[1]), block2: fromSCNRouting(parts[2]), block3: fromSCNRouting(parts[3]), block4: fromSCNRouting(parts[4]) };
-                }
-            } else if (line.startsWith('/config/routing/AES50A')) {
-                const parts = line.split(/\s+/).slice(1);
-                if (parts.length >= 6) newState.routing.aes50a = parts.map(fromSCNRouting);
-            } else if (line.startsWith('/config/routing/AES50B')) {
-                const parts = line.split(/\s+/).slice(1);
-                if (parts.length >= 6) newState.routing.aes50b = parts.map(fromSCNRouting);
-            } else if (line.startsWith('/config/routing/CARD')) {
-                const parts = line.split(/\s+/).slice(1);
-                if (parts.length >= 4) newState.routing.card = parts.map(fromSCNRouting);
-            } else if (line.startsWith('/config/routing/OUT')) {
-                const parts = line.split(/\s+/).slice(1);
-                if (parts.length >= 4) newState.routing.out = parts.map(fromSCNRouting);
-            } else if (line.startsWith('#ROUTING_MATRIX_JSON#')) {
-                try {
-                    const jsonStr = line.replace('#ROUTING_MATRIX_JSON#', '').trim();
-                    newState.routing.matrix = JSON.parse(jsonStr);
-                } catch (e) {}
-            } else if (line.startsWith('#OUTPUT_MATRIX_JSON#')) {
-                try {
-                    const jsonStr = line.replace('#OUTPUT_MATRIX_JSON#', '').trim();
-                    newState.routing.outputMatrix = JSON.parse(jsonStr);
-                } catch (e) {}
-            } else if (line.startsWith('/ch/')) {
-                const parts = line.split(/\s+/);
-                const pathParts = parts[0].split('/');
-                const chIdx = parseInt(pathParts[2], 10) - 1;
-
-                if (chIdx >= 0 && chIdx < 32 && newState.channels[chIdx]) {
-                    const ch = newState.channels[chIdx];
-                    if (pathParts[3] === 'config') {
-                        const matchName = line.match(/"([^"]*)"/);
-                        if (matchName) ch.name = matchName[1];
-                        const lastIdx = parts.length - 1;
-                        if (lastIdx > 1) {
-                            const colorStr = parts[lastIdx - 1];
-                            const cIdx = COLORS.indexOf(colorStr);
-                            if (cIdx >= 0) ch.color = cIdx;
-                        }
-                    } else if (pathParts[3] === 'mix' && pathParts.length === 4) {
-                        ch.mute = parts[1] === 'OFF';
-                        ch.fader = dbStrToLin(parts[2]);
-                    } else if (pathParts[3] === 'eq' && pathParts.length === 5) {
-                        const bandIdx = parseInt(pathParts[4], 10) - 1;
-                        if (ch.eq && ch.eq.bands && bandIdx >= 0 && bandIdx < ch.eq.bands.length) {
-                            ch.eq.bands[bandIdx].freq = parseFreq(parts[2]);
-                            ch.eq.bands[bandIdx].gain = parseFloat(parts[3]);
-                        }
-                    } else if (pathParts[3] === 'mix' && pathParts.length === 5) {
-                        const sendIdx = parseInt(pathParts[4], 10) - 1;
-                        if (ch.sends && sendIdx >= 0 && sendIdx < ch.sends.length) {
-                            ch.sends[sendIdx] = dbStrToLin(parts[2]);
-                        }
-                    } else if (pathParts[3] === 'grp') {
-                        const maskStr = parts[1];
-                        if (maskStr && maskStr.startsWith('%')) {
-                            ch.dcaMask = parseInt(maskStr.substring(1), 2);
-                        }
-                    }
-                }
-            } else if (line.startsWith('/dca/')) {
-                const parts = line.split(/\s+/);
-                const pathParts = parts[0].split('/');
-                const dcaIdx = parseInt(pathParts[2], 10) - 1;
-                if (dcaIdx >= 0 && dcaIdx < 8 && newState.dcas[dcaIdx]) {
-                    const dca = newState.dcas[dcaIdx];
-                    dca.mute = parts[1] === 'OFF';
-                    dca.fader = dbStrToLin(parts[2]);
-                    const matchName = line.match(/"([^"]*)"/);
-                    if (matchName) dca.name = matchName[1];
-                    const colorStr = parts[parts.length - 1];
-                    const cIdx = COLORS.indexOf(colorStr);
-                    if (cIdx >= 0) dca.color = cIdx;
-                }
-            }
-        });
-
-        return newState;
-    }
-
-    importFromSCNFile(fileText) {
-        try {
-            const newState = this.parseSCNText(fileText);
-            if (newState) {
-                mixerState.updateState(newState);
-            }
-        } catch (e) {
-            console.error('Error importing SCN file:', e);
-        }
-    }
+  }
 }
 
 export const sceneManager = new SceneManager();
+
+// Re-export helpers used by tests / other modules
+export {
+  buildScnText,
+  validateScnStructure,
+  toSCNRouting,
+  fromSCNRouting,
+  linToDbStr,
+  dbStrToLin,
+  formatFreq,
+  parseFreq,
+  eqTypeToScn,
+  escapeScnName
+};
