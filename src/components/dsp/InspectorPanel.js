@@ -5,10 +5,12 @@
    ========================================================================== */
 
 import { mixerState, faderToDb } from '../../core/mixerState.js';
+import { escapeHtml } from '../../core/domSafe.js';
 import { EQVisualizerComponent } from './EQVisualizer.js';
 import { GateCompEditorComponent } from './GateCompEditor.js';
 import { PreampEditorComponent } from './PreampEditor.js';
 import { InsertEditorComponent } from './InsertEditor.js';
+import { sceneManager } from '../../core/sceneManager.js';
 
 export class InspectorPanelComponent {
   constructor(containerEl) {
@@ -29,21 +31,26 @@ export class InspectorPanelComponent {
   }
 
   render() {
-    const ch = mixerState.getSelectedChannelObj ? mixerState.getSelectedChannelObj() : (mixerState.state.channels && mixerState.state.channels[0]) || { id: 1, name: 'Ch 1' };
-    const chNumStr = typeof ch.id === 'number' ? String(ch.id).padStart(2, '0') : String(ch.id).replace(/\D/g, '').padStart(2, '0');
+    const selected = mixerState.getSelectedStrip
+      ? mixerState.getSelectedStrip()
+      : { target: mixerState.getSelectedChannelObj?.() || mixerState.state.channels[0], kind: 'ch' };
+    const ch = selected.target || { id: 1, name: 'Ch 1', num: 1 };
+    const labelPrefix = selected.kind === 'bus' ? 'BUS' : selected.kind === 'dca' ? 'DCA' : selected.kind === 'main' ? 'MAIN' : 'CH';
+    const chNumStr = String(ch.num ?? (String(ch.id).replace(/\D/g, '') || '1')).padStart(2, '0');
+    const safeName = escapeHtml(ch.name || 'Channel');
 
     this.container.innerHTML = `
       <div class="inspector-nav-row" style="display:flex; align-items:center; justify-content:space-between; padding:8px 12px; background:var(--bg-surface-2); border-bottom:1px solid var(--border-subtle);">
         <div class="pill-tab-group" style="display:flex; gap:6px;">
-          <button class="pill-tab-btn ${this.activeTab === 'home' ? 'active' : ''}" data-tab="home" style="padding:4px 12px; font-size:11px; font-weight:700;">🏠 HOME</button>
-          <button class="pill-tab-btn ${this.activeTab === 'eq' ? 'active' : ''}" data-tab="eq" style="padding:4px 12px; font-size:11px; font-weight:700;">📈 EQ</button>
-          <button class="pill-tab-btn ${this.activeTab === 'preamp' ? 'active' : ''}" data-tab="preamp" style="padding:4px 12px; font-size:11px; font-weight:700;">🎚 PREAMP</button>
-          <button class="pill-tab-btn ${this.activeTab === 'dyn' ? 'active' : ''}" data-tab="dyn" style="padding:4px 12px; font-size:11px; font-weight:700;">⚡ GATE / COMP</button>
-          <button class="pill-tab-btn ${this.activeTab === 'insert' ? 'active' : ''}" data-tab="insert" style="padding:4px 12px; font-size:11px; font-weight:700;">🔌 INSERT</button>
-          <button class="pill-tab-btn ${this.activeTab === 'scenes' ? 'active' : ''}" data-tab="scenes" style="padding:4px 12px; font-size:11px; font-weight:700; border-color:var(--accent-orange);">🎬 SCENES</button>
+          <button class="pill-tab-btn ${this.activeTab === 'home' ? 'active' : ''}" data-tab="home" style="padding:4px 12px; font-size:11px; font-weight:700;">HOME</button>
+          <button class="pill-tab-btn ${this.activeTab === 'eq' ? 'active' : ''}" data-tab="eq" style="padding:4px 12px; font-size:11px; font-weight:700;">EQ</button>
+          <button class="pill-tab-btn ${this.activeTab === 'preamp' ? 'active' : ''}" data-tab="preamp" style="padding:4px 12px; font-size:11px; font-weight:700;">PREAMP</button>
+          <button class="pill-tab-btn ${this.activeTab === 'dyn' ? 'active' : ''}" data-tab="dyn" style="padding:4px 12px; font-size:11px; font-weight:700;">GATE / COMP</button>
+          <button class="pill-tab-btn ${this.activeTab === 'insert' ? 'active' : ''}" data-tab="insert" style="padding:4px 12px; font-size:11px; font-weight:700;">INSERT</button>
+          <button class="pill-tab-btn ${this.activeTab === 'scenes' ? 'active' : ''}" data-tab="scenes" style="padding:4px 12px; font-size:11px; font-weight:700; border-color:var(--accent-orange);">SCENES</button>
         </div>
         <div style="font-size:11px; font-weight:700; color:var(--text-muted); font-family:var(--font-mono);">
-          SELECTED: <span id="insp-ch-title" style="color:var(--accent-orange); font-weight:800;">CH${chNumStr} [${ch.name || 'Channel'}]</span>
+          SELECTED: <span id="insp-ch-title" style="color:var(--accent-orange); font-weight:800;">${labelPrefix}${chNumStr} [${safeName}]</span>
         </div>
       </div>
       <div id="inspector-main-view" style="flex:1; overflow:hidden; display:flex; min-height:0; background:var(--bg-surface-1);"></div>
@@ -99,12 +106,17 @@ export class InspectorPanelComponent {
   }
 
   _renderHomeView(el) {
-    const ch = mixerState.getSelectedChannelObj ? mixerState.getSelectedChannelObj() : (mixerState.state.channels && mixerState.state.channels[0]) || { id: 1, name: 'Ch 1' };
+    const selected = mixerState.getSelectedStrip
+      ? mixerState.getSelectedStrip()
+      : { target: mixerState.getSelectedChannelObj?.() || mixerState.state.channels[0], kind: 'ch' };
+    const ch = selected.target || { id: 1, name: 'Ch 1' };
     const preamp = ch.preamp || { gain: 0, phantom: false, invert: false, hpfOn: true, hpfFreq: 80 };
     const gate = ch.gate || { on: false, thresh: -40 };
     const comp = ch.comp || { on: true, thresh: -18, ratio: 3.5, model: 'VCA' };
     const insert = ch.insert || { on: true, pos: 'POST', slot: 1, type: 'FX 1: Vintage Room' };
     const eq = ch.eq || { on: true };
+    const safeName = escapeHtml(ch.name || 'Channel');
+    const safeSource = escapeHtml(ch.source != null ? String(ch.source) : 'LOCAL 1');
 
     el.innerHTML = `
       <div style="display:flex; flex-direction:column; width:100%; height:100%; padding:14px; gap:14px; overflow-y:auto;">
@@ -113,8 +125,8 @@ export class InspectorPanelComponent {
         <div class="glass-panel" style="display:flex; align-items:center; justify-content:space-between; padding:10px 16px; background:rgba(0,0,0,0.3); border:1px solid var(--border-subtle); border-radius:6px;">
           <div style="display:flex; align-items:center; gap:12px;">
             <div style="width:14px; height:14px; border-radius:3px; background:${ch.colorHex || 'var(--accent-orange)'};"></div>
-            <span style="font-size:16px; font-weight:800; color:#fff; font-family:var(--font-mono);">${ch.name || 'Channel'}</span>
-            <span style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono);">[Source: ${ch.source || 'LOCAL 1'}]</span>
+            <span style="font-size:16px; font-weight:800; color:#fff; font-family:var(--font-mono);">${safeName}</span>
+            <span style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono);">[Source: ${safeSource}]</span>
           </div>
 
           <div style="display:flex; gap:10px; font-size:11px; font-family:var(--font-mono);">
@@ -245,28 +257,22 @@ export class InspectorPanelComponent {
   }
 
   _renderScenesView(el) {
-    let scenes = [];
-    try {
-      const raw = localStorage.getItem('x32_scenes');
-      if (raw) scenes = JSON.parse(raw);
-    } catch (e) {
-      scenes = [];
-    }
-    const defaultRows = [
-      { id: 10, name: 'MRCC Setup', type: 'X32 Import Data', status: 'Online' },
-      { id: 20, name: 'Soundcheck', type: 'X32 Import Scene', status: 'Online' },
-      { id: 40, name: 'Show Start', type: 'X32 Import Scene', status: 'Online' },
-      { id: 50, name: 'Intermission', type: 'X32 Import Scene', status: 'Online' },
-      { id: 60, name: 'Act 2', type: 'X32 Import Scene', status: 'Online', active: true },
-      { id: 70, name: 'Keys Bass 1', type: 'Snapshots', status: 'Online' },
-      { id: 80, name: 'Keys Bass 2', type: 'Snapshots', status: 'Online' },
-    ].concat(scenes);
+    const stored = sceneManager.getSceneList().filter((s) => s.name);
+    const rows = stored.length
+      ? stored.map((s) => ({
+          id: s.id,
+          index: s.index,
+          name: s.name,
+          type: 'Local Slot',
+          status: 'Saved'
+        }))
+      : [{ id: '--', index: -1, name: 'No saved scenes yet — use SCENES sidebar to save a slot', type: '—', status: 'Empty' }];
 
     el.innerHTML = `
       <div class="scene-table-container" style="flex:1; overflow-y:auto; padding:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-          <h3 style="margin:0; font-size:14px; font-weight:800; color:var(--accent-orange); font-family:var(--font-mono);">🎬 SCENE & SNAPSHOT MANAGEMENT</h3>
-          <span style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono);">100 Scene Slots Available</span>
+          <h3 style="margin:0; font-size:14px; font-weight:800; color:var(--accent-orange); font-family:var(--font-mono);">SCENE & SNAPSHOT MANAGEMENT</h3>
+          <span style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono);">${stored.length} saved / 100 slots</span>
         </div>
         <table class="scene-table" style="width:100%; border-collapse:collapse; text-align:left; font-size:12px;">
           <thead>
@@ -275,26 +281,18 @@ export class InspectorPanelComponent {
               <th style="padding:8px 12px;">NAME</th>
               <th style="padding:8px 12px;">TYPE</th>
               <th style="padding:8px 12px;">STATUS</th>
-              <th style="padding:8px 12px; text-align:center">ROUTING</th>
-              <th style="padding:8px 12px; text-align:center">OUTPUT PATCH</th>
-              <th style="padding:8px 12px; text-align:center">PREAMP</th>
-              <th style="padding:8px 12px; text-align:center">CONFIG</th>
               <th style="padding:8px 12px; width:80px; text-align:right">ACTIONS</th>
             </tr>
           </thead>
           <tbody>
-            ${defaultRows.map(s => `
-              <tr class="${s.active ? 'selected' : ''}" data-scene-id="${s.id}" style="border-bottom:1px solid rgba(255,255,255,0.04); background:${s.active ? 'rgba(245,158,11,0.15)' : 'transparent'};">
-                <td style="padding:8px 12px; font-family:var(--font-mono); font-weight:800; color:var(--accent-orange);">${s.id}</td>
-                <td style="padding:8px 12px; font-weight:700; color:#fff;">${s.name}</td>
-                <td style="padding:8px 12px; color:var(--text-muted); font-size:11px;">${s.type || '—'}</td>
-                <td style="padding:8px 12px;"><span style="color:${s.active ? '#10b981' : 'var(--text-muted)'}">● ${s.status}</span></td>
-                <td style="padding:8px 12px; text-align:center">✓</td>
-                <td style="padding:8px 12px; text-align:center">✓</td>
-                <td style="padding:8px 12px; text-align:center">✓</td>
-                <td style="padding:8px 12px; text-align:center">✓</td>
+            ${rows.map((s) => `
+              <tr data-scene-id="${s.index}" style="border-bottom:1px solid rgba(255,255,255,0.04);">
+                <td style="padding:8px 12px; font-family:var(--font-mono); font-weight:800; color:var(--accent-orange);">${escapeHtml(s.id)}</td>
+                <td style="padding:8px 12px; font-weight:700; color:#fff;">${escapeHtml(s.name)}</td>
+                <td style="padding:8px 12px; color:var(--text-muted); font-size:11px;">${escapeHtml(s.type || '—')}</td>
+                <td style="padding:8px 12px;"><span style="color:var(--text-muted)">● ${escapeHtml(s.status)}</span></td>
                 <td style="padding:8px 12px; text-align:right">
-                  <button class="strip-btn active" style="font-size:9px; padding:3px 8px" data-load="${s.id}">RECALL</button>
+                  ${s.index >= 0 ? `<button class="strip-btn active" style="font-size:9px; padding:3px 8px" data-load="${s.index}">RECALL</button>` : ''}
                 </td>
               </tr>
             `).join('')}
@@ -303,11 +301,11 @@ export class InspectorPanelComponent {
       </div>
     `;
 
-    el.querySelectorAll('[data-scene-id]').forEach(row => {
-      row.addEventListener('click', (e) => {
-        if (e.target.closest('[data-load]')) return;
-        el.querySelectorAll('tr').forEach(r => r.classList.remove('selected'));
-        row.classList.add('selected');
+    el.querySelectorAll('[data-load]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.load, 10);
+        if (!Number.isNaN(idx) && idx >= 0) sceneManager.loadScene(idx);
       });
     });
   }

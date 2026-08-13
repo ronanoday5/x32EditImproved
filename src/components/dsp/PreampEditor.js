@@ -52,37 +52,37 @@ export class PreampEditorComponent {
 
         this.container.querySelector('.gain-slider').addEventListener('input', (e) => {
             const ch = mixerState.getSelectedChannelObj();
-            if(ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, gain: parseFloat(e.target.value) } });
+            if(ch.preamp) mixerState.updateSelectedStrip( { preamp: { ...ch.preamp, gain: parseFloat(e.target.value) } });
         });
 
         this.container.querySelector('.phantom-btn').addEventListener('click', () => {
             const ch = mixerState.getSelectedChannelObj();
-            if(ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, phantom: !ch.preamp.phantom } });
+            if(ch.preamp) mixerState.updateSelectedStrip( { preamp: { ...ch.preamp, phantom: !ch.preamp.phantom } });
         });
 
         this.container.querySelector('.phase-btn').addEventListener('click', () => {
             const ch = mixerState.getSelectedChannelObj();
-            if(ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, invert: !ch.preamp.invert } });
+            if(ch.preamp) mixerState.updateSelectedStrip( { preamp: { ...ch.preamp, invert: !ch.preamp.invert } });
         });
 
         this.container.querySelector('.hpf-toggle').addEventListener('change', (e) => {
             const ch = mixerState.getSelectedChannelObj();
-            if(ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, hpfOn: e.target.checked } });
+            if(ch.preamp) mixerState.updateSelectedStrip( { preamp: { ...ch.preamp, hpfOn: e.target.checked } });
         });
 
         this.container.querySelector('.hpf-slider').addEventListener('input', (e) => {
             const ch = mixerState.getSelectedChannelObj();
-            if(ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, hpfFreq: parseFloat(e.target.value) } });
+            if(ch.preamp) mixerState.updateSelectedStrip( { preamp: { ...ch.preamp, hpfFreq: parseFloat(e.target.value) } });
         });
 
         this.container.querySelector('.hpf-slope').addEventListener('change', (e) => {
             const ch = mixerState.getSelectedChannelObj();
-            if(ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, hpSlope: parseInt(e.target.value, 10) } });
+            if(ch.preamp) mixerState.updateSelectedStrip( { preamp: { ...ch.preamp, hpSlope: parseInt(e.target.value, 10) } });
         });
 
         this.container.querySelector('.delay-slider').addEventListener('input', (e) => {
             const ch = mixerState.getSelectedChannelObj();
-            if(ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, delayMs: parseFloat(e.target.value) } });
+            if(ch.preamp) mixerState.updateSelectedStrip( { preamp: { ...ch.preamp, delayMs: parseFloat(e.target.value) } });
         });
     }
 

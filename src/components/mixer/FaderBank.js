@@ -22,6 +22,8 @@ export class FaderBankComponent {
   unmount() {
     if (this.unsubState) this.unsubState();
     if (this.unsubMeters) this.unsubMeters();
+    this.stripComps.forEach((c) => c.destroy?.());
+    this.stripComps = [];
   }
 
   render() {
@@ -67,6 +69,7 @@ export class FaderBankComponent {
 
   _renderStrips() {
     const el = this.container.querySelector('#strips-container');
+    this.stripComps.forEach((c) => c.destroy?.());
     el.innerHTML = '';
     this.stripComps = [];
 
