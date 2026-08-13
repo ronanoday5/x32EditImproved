@@ -24,6 +24,14 @@ let activeViewComp = null;
 let inspectorComp = null;
 let faderComp = null;
 const viewModuleCache = {};
+let navGen = 0;
+
+function restoreConsolePanels() {
+  const inspector = document.getElementById('dsp-inspector');
+  const faderPan = document.getElementById('fader-workspace');
+  if (inspector) inspector.style.display = '';
+  if (faderPan) faderPan.style.display = '';
+}
 
 function clearMainView() {
   const mainWs = document.getElementById('main-workspace');
@@ -38,6 +46,7 @@ function clearMainView() {
 }
 
 async function showViewOverlay(title, loadAndMountFn) {
+  const gen = ++navGen;
   clearMainView();
   const mainWs = document.getElementById('main-workspace');
   const overlay = document.createElement('div');
@@ -63,13 +72,25 @@ async function showViewOverlay(title, loadAndMountFn) {
   mainWs.appendChild(overlay);
 
   overlay.querySelector('#btn-close-view').addEventListener('click', () => {
+    navGen += 1;
     clearMainView();
-    if (inspector) inspector.style.display = '';
-    if (faderPan) faderPan.style.display = '';
+    restoreConsolePanels();
   });
 
   const contentEl = overlay.querySelector('#view-content');
-  activeViewComp = await loadAndMountFn(contentEl);
+  const comp = await loadAndMountFn(contentEl);
+  if (gen !== navGen) {
+    comp?.unmount?.();
+    return;
+  }
+  activeViewComp = comp;
+}
+
+/** Close any overlay and restore the console — used by Connect Cancel etc. */
+export function closeOverlayToConsole() {
+  navGen += 1;
+  clearMainView();
+  restoreConsolePanels();
 }
 
 async function handleNavChange(key) {
@@ -160,11 +181,13 @@ async function handleNavChange(key) {
       break;
 
     case 'utility':
-      await showViewOverlay('🔑 CONNECT / SETUP', async (el) => {
+      await showViewOverlay('CONNECT / SETUP', async (el) => {
         if (!viewModuleCache.Connect) {
           viewModuleCache.Connect = await import('./components/connect/ConnectDialog.js');
         }
-        const comp = new viewModuleCache.Connect.ConnectDialogComponent(el);
+        const comp = new viewModuleCache.Connect.ConnectDialogComponent({
+          onClose: () => closeOverlayToConsole()
+        });
         comp.mount(el);
         return comp;
       });
@@ -259,12 +282,40 @@ async function runProgressiveBootSequence() {
     if (footerEl) new FooterBarComponent(footerEl).mount();
 
     updateLoadingProgress(100, 'Console Engine Ready!');
-    // Virtual simulator disabled for clean offline baseline state
-    simulator.stop();
+    // Virtual simulator drives offline meters when in virtual mode
+    if (mixerState.state.connectionMode === 'virtual') {
+      simulator.start();
+    } else {
+      simulator.stop();
+    }
 
     if (window.electronAPI) {
       window.electronAPI.onClearSolos(() => mixerState.clearAllSolos());
       window.electronAPI.onOpenConnect(() => handleNavChange('utility'));
+      window.electronAPI.onMenuSaveScene(async () => {
+        try {
+          const { sceneManager } = await import('./core/sceneManager.js');
+          await sceneManager.exportCurrentScene(0);
+        } catch (err) {
+          console.error('Save Scene failed:', err);
+        }
+      });
+      window.electronAPI.onMenuLoadScene(async () => {
+        try {
+          const { sceneManager } = await import('./core/sceneManager.js');
+          await sceneManager.importSceneFromDialog();
+        } catch (err) {
+          console.error('Load Scene failed:', err);
+        }
+      });
+      window.electronAPI.onRecallSnapshot(() => {
+        import('./core/sceneManager.js').then(({ sceneManager }) => {
+          const scenes = sceneManager.getScenes();
+          const idx = scenes.findIndex((s) => s);
+          if (idx >= 0) sceneManager.loadScene(idx);
+          else console.warn('No saved scene slots to recall');
+        }).catch((err) => console.error('Recall snapshot failed:', err));
+      });
     }
   } catch (err) {
     console.error('⚠️ Boot warning (non-fatal):', err);

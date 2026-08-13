@@ -111,7 +111,8 @@ class SceneManager {
     /**
      * Export native Behringer X32 .scn file format
      */
-    exportToSCN(idx) {
+    exportToSCN(idx, options = {}) {
+        const download = options.download !== false;
         const state = mixerState.getState();
         const scene = this.getScenes()[idx] || { name: `Scene_${String(idx).padStart(2, '0')}` };
 
@@ -298,13 +299,78 @@ class SceneManager {
             scnText += `#OUTPUT_MATRIX_JSON# ${JSON.stringify(r.outputMatrix)}\n`;
         }
 
-        const blob = new Blob([scnText], { type: 'text/plain' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${scene.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.scn`;
-        a.click();
-        URL.revokeObjectURL(url);
+        if (download) {
+            const blob = new Blob([scnText], { type: 'text/plain' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${String(scene.name || 'scene').replace(/[^a-zA-Z0-9_-]/g, '_')}.scn`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+        return scnText;
+    }
+
+    /**
+     * Export current mixer state as .scn via Electron dialog when available, else Blob download.
+     */
+    async exportCurrentScene(idx = 0) {
+        const scenes = this.getScenes();
+        const scene = scenes[idx] || { name: `Scene_${String(idx).padStart(2, '0')}` };
+        const text = this.buildScnText(idx);
+        if (window.electronAPI?.saveSceneText) {
+            const result = await window.electronAPI.saveSceneText({
+                defaultPath: `${String(scene.name || 'scene').replace(/[^a-zA-Z0-9_-]/g, '_')}.scn`,
+                content: text
+            });
+            if (result?.canceled) return { ok: false, canceled: true };
+            if (!result?.ok) throw new Error(result?.error || 'Failed to write scene file');
+            return { ok: true, path: result.path };
+        }
+        this.exportToSCN(idx, { download: true });
+        return { ok: true };
+    }
+
+    /** Build SCN text for slot idx (uses live mixer state + slot name). */
+    buildScnText(idx) {
+        return this.exportToSCN(idx, { download: false });
+    }
+
+    async importSceneFromDialog() {
+        if (window.electronAPI?.openSceneText) {
+            const result = await window.electronAPI.openSceneText();
+            if (result?.canceled) return { ok: false, canceled: true };
+            if (!result?.ok) return { ok: false, error: result?.error || 'Open failed' };
+            try {
+                this.importFromSCNFile(result.text);
+                return { ok: true };
+            } catch (e) {
+                return { ok: false, error: e.message };
+            }
+        }
+        // Browser fallback: hidden file input
+        return new Promise((resolve) => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.scn,text/plain';
+            input.onchange = async () => {
+                const file = input.files?.[0];
+                if (!file) {
+                    resolve({ ok: false, canceled: true });
+                    return;
+                }
+                try {
+                    const text = await file.text();
+                    this.importFromSCNFile(text);
+                    resolve({ ok: true });
+                } catch (e) {
+                    resolve({ ok: false, error: e.message });
+                }
+            };
+            input.click();
+        });
     }
 
     /**

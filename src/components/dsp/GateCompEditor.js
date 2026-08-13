@@ -71,7 +71,7 @@ export class GateCompEditorComponent {
         if(!ch) return;
         const [domain, key] = path.split('.');
         const val = parser ? parser(e) : (e.target.type === 'checkbox' ? e.target.checked : e.target.value);
-        mixerState.updateChannel(ch.id, { [domain]: { ...ch[domain], [key]: val } });
+        mixerState.updateSelectedStrip({ [domain]: { ...ch[domain], [key]: val } });
       });
     };
 

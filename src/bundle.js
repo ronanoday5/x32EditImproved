@@ -205,7 +205,13 @@
           this._pendingNotify = true;
           queueMicrotask(() => {
             this._pendingNotify = false;
-            this.listeners.forEach((listener) => listener(this.state));
+            for (const listener of [...this.listeners]) {
+              try {
+                listener(this.state);
+              } catch (err) {
+                console.error("mixerState listener error:", err);
+              }
+            }
           });
         }
         // Active gesture parameter locks
@@ -257,12 +263,24 @@
           this.meterListeners.forEach((listener) => listener(this.state));
         }
         /**
-         * Update a specific property in mixer state
+         * Update a strip by id across channels, busses, and DCAs.
          */
         updateChannel(channelId, patch) {
           const ch = this.state.channels.find((c) => c.id === channelId);
           if (ch) {
             Object.assign(ch, patch);
+            this.notify();
+            return;
+          }
+          const bus = this.state.busses.find((b) => b.id === channelId);
+          if (bus) {
+            Object.assign(bus, patch);
+            this.notify();
+            return;
+          }
+          const dca = this.state.dcas.find((d) => d.id === channelId);
+          if (dca) {
+            Object.assign(dca, patch);
             this.notify();
           }
         }
@@ -277,6 +295,17 @@
           const dca = this.state.dcas.find((d) => d.id === dcaId);
           if (dca) {
             Object.assign(dca, patch);
+            this.notify();
+          }
+        }
+        updateSelectedStrip(patch) {
+          const { target, kind } = this.getSelectedStrip();
+          if (!target) return;
+          if (kind === "ch") this.updateChannel(target.id, patch);
+          else if (kind === "bus") this.updateBus(target.id, patch);
+          else if (kind === "dca") this.updateDca(target.id, patch);
+          else if (kind === "main") {
+            Object.assign(this.state.mainSt, patch);
             this.notify();
           }
         }
@@ -310,13 +339,30 @@
         getChannelObj(chId) {
           if (!this.state || !Array.isArray(this.state.channels)) return null;
           if (typeof chId === "number") {
-            return this.state.channels.find((c) => c.id === chId || c.id === `ch-${chId}`) || this.state.channels[chId - 1];
+            return this.state.channels.find((c) => c.id === `ch-${chId}`) || this.state.channels[chId - 1] || null;
           }
-          const num = parseInt(String(chId).replace(/\D/g, ""), 10);
-          return this.state.channels.find((c) => c.id === chId || c.id === num) || (num > 0 ? this.state.channels[num - 1] : this.state.channels[0]);
+          const asStr = String(chId);
+          return this.state.channels.find((c) => c.id === asStr) || null;
         }
+        /**
+         * Resolve the currently selected strip across channels, busses, DCAs, and main.
+         */
+        getSelectedStrip() {
+          const id = this.state.selectedChannelId;
+          const ch = this.state.channels.find((c) => c.id === id);
+          if (ch) return { target: ch, kind: "ch" };
+          const bus = this.state.busses.find((b) => b.id === id);
+          if (bus) return { target: bus, kind: "bus" };
+          const dca = this.state.dcas.find((d) => d.id === id);
+          if (dca) return { target: dca, kind: "dca" };
+          if (this.state.mainSt && (this.state.mainSt.id === id || id === "main-st")) {
+            return { target: this.state.mainSt, kind: "main" };
+          }
+          return { target: this.state.channels[0], kind: "ch" };
+        }
+        /** @deprecated Prefer getSelectedStrip(); returns the selected strip target of any kind. */
         getSelectedChannelObj() {
-          return this.state.channels.find((c) => c.id === this.state.selectedChannelId) || this.state.channels[0];
+          return this.getSelectedStrip().target;
         }
         getState() {
           return this.state;
@@ -328,6 +374,593 @@
         }
       };
       mixerState = new MixerStateEngine();
+    }
+  });
+
+  // src/core/domSafe.js
+  function escapeHtml(value) {
+    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function setInputValue(inputEl, value) {
+    if (!inputEl) return;
+    inputEl.value = value == null ? "" : String(value);
+  }
+  function setText(el, value) {
+    if (!el) return;
+    el.textContent = value == null ? "" : String(value);
+  }
+  var init_domSafe = __esm({
+    "src/core/domSafe.js"() {
+    }
+  });
+
+  // src/core/sceneManager.js
+  var sceneManager_exports = {};
+  __export(sceneManager_exports, {
+    sceneManager: () => sceneManager
+  });
+  function toSCNRouting(routingStr) {
+    if (!routingStr) return "";
+    return routingStr.replace(/LOCAL/g, "AN").replace(/AES-A/g, "A").replace(/AES-B/g, "B");
+  }
+  function fromSCNRouting(routingStr) {
+    if (!routingStr) return "";
+    if (routingStr.startsWith("AN")) return routingStr.replace("AN", "LOCAL");
+    if (routingStr.startsWith("A") && !routingStr.startsWith("AUX") && !routingStr.startsWith("AES")) return routingStr.replace("A", "AES-A");
+    if (routingStr.startsWith("B") && !routingStr.startsWith("BUS")) return routingStr.replace("B", "AES-B");
+    return routingStr;
+  }
+  function linToDbStr(val) {
+    if (val <= 0) return "-oo";
+    if (val < 0.25) {
+      const db = -60 + val / 0.25 * 30;
+      let s = db.toFixed(1);
+      return s === "-0.0" ? "0.0" : s;
+    } else if (val < 0.5) {
+      const db = -30 + (val - 0.25) / 0.25 * 15;
+      let s = db.toFixed(1);
+      return s === "-0.0" ? "0.0" : db > 0 ? "+" + s : s;
+    } else if (val < 0.75) {
+      const db = -15 + (val - 0.5) / 0.25 * 15;
+      let s = db.toFixed(1);
+      return s === "-0.0" ? "0.0" : db > 0 ? "+" + s : s;
+    } else {
+      const db = (val - 0.75) / 0.25 * 10;
+      let s = db.toFixed(1);
+      return s === "0.0" ? "0.0" : db > 0 ? "+" + s : s;
+    }
+  }
+  function dbStrToLin(str) {
+    if (str === "-oo") return 0;
+    const db = parseFloat(str);
+    if (isNaN(db) || db <= -60) return 0;
+    if (db < -30) return (db + 60) / 30 * 0.25;
+    if (db < -15) return 0.25 + (db + 30) / 15 * 0.25;
+    if (db < 0) return 0.5 + (db + 15) / 15 * 0.25;
+    return 0.75 + db / 10 * 0.25;
+  }
+  function formatFreq(f) {
+    if (f >= 1e3) {
+      return (f / 1e3).toFixed(2).replace(".", "k");
+    }
+    return f.toFixed(1);
+  }
+  function parseFreq(str) {
+    if (str.includes("k")) {
+      return parseFloat(str.replace("k", ".")) * 1e3;
+    }
+    return parseFloat(str);
+  }
+  var COLORS, SceneManager, sceneManager;
+  var init_sceneManager = __esm({
+    "src/core/sceneManager.js"() {
+      init_mixerState();
+      COLORS = ["OFF", "RD", "GN", "YE", "BL", "MG", "CY", "WH", "OFFi", "RDi", "GNi", "YEi", "BLi", "MGi", "CYi", "WHi"];
+      SceneManager = class {
+        constructor() {
+          this.storageKey = "x32_scenes";
+        }
+        getScenes() {
+          try {
+            const scenes = localStorage.getItem(this.storageKey);
+            return scenes ? JSON.parse(scenes) : Array(100).fill(null);
+          } catch (e) {
+            return Array(100).fill(null);
+          }
+        }
+        saveScenes(scenes) {
+          localStorage.setItem(this.storageKey, JSON.stringify(scenes));
+        }
+        saveScene(idx, name) {
+          const scenes = this.getScenes();
+          if (idx >= 0 && idx < 100) {
+            scenes[idx] = {
+              name: name || `Scene ${String(idx).padStart(2, "0")}`,
+              state: JSON.parse(JSON.stringify(mixerState.getState()))
+            };
+            this.saveScenes(scenes);
+          }
+        }
+        loadScene(idx) {
+          const scenes = this.getScenes();
+          const scene = scenes[idx];
+          if (scene && scene.state) {
+            mixerState.updateState(scene.state);
+          }
+        }
+        getSceneList() {
+          return this.getScenes().map((s, i) => ({
+            index: i,
+            id: String(i).padStart(2, "0"),
+            name: s ? s.name : ""
+          }));
+        }
+        /**
+         * Export native Behringer X32 .scn file format
+         */
+        exportToSCN(idx, options = {}) {
+          const download = options.download !== false;
+          const state = mixerState.getState();
+          const scene = this.getScenes()[idx] || { name: `Scene_${String(idx).padStart(2, "0")}` };
+          let scnText = `#2.7# "${scene.name}" "" %000000000 1
+`;
+          scnText += `/config/chlink OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF OFF
+`;
+          scnText += `/config/auxlink OFF OFF OFF OFF
+`;
+          scnText += `/config/fxlink OFF OFF OFF OFF
+`;
+          scnText += `/config/buslink OFF OFF OFF OFF OFF OFF OFF OFF
+`;
+          scnText += `/config/mtxlink OFF OFF OFF
+`;
+          scnText += `/config/mute OFF OFF OFF OFF OFF OFF
+`;
+          scnText += `/config/linkcfg ON ON ON ON
+`;
+          scnText += `/config/mono LR+M ON
+`;
+          scnText += `/config/solo   0.0 AUX78 0.0 PFL PFL PFL ON OFF ON -22 OFF OFF OFF   0.3 OFF OFF OFF
+`;
+          scnText += `/config/talk ON EXT
+`;
+          scnText += `/config/talk/A -12.0 OFF OFF %000000000000000001
+`;
+          scnText += `/config/talk/B -12.0 ON OFF %000000000010000000
+`;
+          scnText += `/config/osc -40.0 100.2 1k00 F1 PINK 17
+`;
+          const r = state.routing || {};
+          const inB = r.inputs || { block1: "LOCAL1-8", block2: "LOCAL9-16", block3: "LOCAL17-24", block4: "LOCAL25-32" };
+          scnText += `/config/routing/IN ${toSCNRouting(inB.block1)} ${toSCNRouting(inB.block2)} ${toSCNRouting(inB.block3)} ${toSCNRouting(inB.block4)} AUX1-4
+`;
+          scnText += `/config/routing/AES50A ${(r.aes50a || ["OUT1-8", "OUT9-16", "OUT1-8", "OUT9-16", "P161-8", "P169-16"]).map(toSCNRouting).join(" ")}
+`;
+          scnText += `/config/routing/AES50B ${(r.aes50b || ["OUT1-8", "OUT9-16", "OUT9-16", "OUT9-16", "P161-8", "P169-16"]).map(toSCNRouting).join(" ")}
+`;
+          scnText += `/config/routing/CARD ${(r.card || ["LOCAL1-8", "LOCAL9-16", "LOCAL17-24", "LOCAL25-32"]).map(toSCNRouting).join(" ")}
+`;
+          scnText += `/config/routing/OUT ${(r.out || ["OUT1-4", "OUT5-8", "OUT9-12", "OUT13-16"]).map(toSCNRouting).join(" ")}
+`;
+          scnText += `/config/routing/PLAY AN1-8 AN1-8 AN1-8 AN1-8 AUX1-4
+`;
+          scnText += `/config/routing REC
+`;
+          scnText += `/config/userctrl/A MG
+`;
+          scnText += `/config/userctrl/A/enc "X000" "X100" "X201" "X300"
+`;
+          scnText += `/config/userctrl/A/btn "O40" "X100" "X201" "X300" "P0051" "P0052" "P0053" "P0054"
+`;
+          scnText += `/config/userctrl/B GN
+`;
+          scnText += `/config/userctrl/B/enc "DG" "DJ" "DK" "DL"
+`;
+          scnText += `/config/userctrl/B/btn "P0010" "P0011" "P0012" "P0013" "P0000" "P0000" "P0000" "P0000"
+`;
+          scnText += `/config/userctrl/C BL
+`;
+          scnText += `/config/userctrl/C/enc "" "-" "-" "-"
+`;
+          scnText += `/config/userctrl/C/btn "-" "-" "-" "-" "S200" "S201" "S202" "-"
+`;
+          scnText += `/config/tape 0.0 0.0 ON
+`;
+          scnText += `/config/amixenable OFF OFF
+`;
+          state.channels.forEach((ch, i) => {
+            const chNum = String(i + 1).padStart(2, "0");
+            const colIdx = ch.color !== void 0 ? ch.color : 0;
+            scnText += `/ch/${chNum}/config "${ch.name || ""}" ${ch.icon || 1} ${COLORS[colIdx] || "OFF"} ${i + 1}
+`;
+            scnText += `/ch/${chNum}/delay OFF   0.3
+`;
+            scnText += `/ch/${chNum}/preamp +0.0 OFF OFF 24  79
+`;
+            scnText += `/ch/${chNum}/gate ON EXP4 -46.5 27.0 20  100  576 0
+`;
+            scnText += `/ch/${chNum}/gate/filter OFF 3.0 1k39
+`;
+            scnText += `/ch/${chNum}/dyn ON COMP PEAK LIN -26.0 3.0 2 8.00 71 0.03  538 POST 0 100 OFF
+`;
+            scnText += `/ch/${chNum}/dyn/filter ON 3.0 1k17
+`;
+            scnText += `/ch/${chNum}/insert OFF POST OFF
+`;
+            scnText += `/ch/${chNum}/eq ON
+`;
+            if (ch.eq && ch.eq.bands) {
+              ch.eq.bands.forEach((band, bIdx) => {
+                if (bIdx < 4) {
+                  const bandGain = band.gain || 0;
+                  scnText += `/ch/${chNum}/eq/${bIdx + 1} PEQ ${formatFreq(band.freq || 100)} ${bandGain > 0 ? "+" + bandGain.toFixed(2) : bandGain.toFixed(2)} ${(band.q || 2).toFixed(1)}
+`;
+                }
+              });
+            } else {
+              for (let j = 1; j <= 4; j++) scnText += `/ch/${chNum}/eq/${j} PEQ 100.0 +0.00 2.0
+`;
+            }
+            const dbVal = linToDbStr(ch.fader || 0);
+            scnText += `/ch/${chNum}/mix ${ch.mute ? "OFF" : "ON"}  ${dbVal} ON +0 OFF   -oo
+`;
+            if (ch.sends) {
+              ch.sends.forEach((sendVal, sIdx) => {
+                const sDb = linToDbStr(sendVal);
+                scnText += `/ch/${chNum}/mix/${String(sIdx + 1).padStart(2, "0")} ON   ${sDb} +0 POST
+`;
+              });
+            } else {
+              for (let j = 1; j <= 16; j++) scnText += `/ch/${chNum}/mix/${String(j).padStart(2, "0")} ON   -oo +0 POST
+`;
+            }
+            let maskStr = ("00000000" + (ch.dcaMask || 0).toString(2)).slice(-8);
+            scnText += `/ch/${chNum}/grp %${maskStr} %000000
+`;
+            scnText += `/ch/${chNum}/automix OFF -12.0
+`;
+          });
+          for (let i = 1; i <= 8; i++) {
+            let n = String(i).padStart(2, "0");
+            scnText += `/auxin/${n}/config "" 1 OFF ${i}
+`;
+            scnText += `/auxin/${n}/preamp +0.0 OFF OFF 24  79
+`;
+            scnText += `/auxin/${n}/eq OFF
+`;
+            for (let j = 1; j <= 4; j++) scnText += `/auxin/${n}/eq/${j} PEQ 100.0 +0.00 2.0
+`;
+            scnText += `/auxin/${n}/mix ON   -oo ON +0 OFF   -oo
+`;
+            for (let j = 1; j <= 16; j++) scnText += `/auxin/${n}/mix/${String(j).padStart(2, "0")} ON   -oo +0 POST
+`;
+            scnText += `/auxin/${n}/grp %00000000 %000000
+`;
+          }
+          for (let i = 1; i <= 8; i++) {
+            let n = String(i).padStart(2, "0");
+            scnText += `/fxrtn/${n}/config "" 1 OFF ${i}
+`;
+            scnText += `/fxrtn/${n}/eq OFF
+`;
+            for (let j = 1; j <= 4; j++) scnText += `/fxrtn/${n}/eq/${j} PEQ 100.0 +0.00 2.0
+`;
+            scnText += `/fxrtn/${n}/mix ON   -oo ON +0 OFF   -oo
+`;
+            for (let j = 1; j <= 16; j++) scnText += `/fxrtn/${n}/mix/${String(j).padStart(2, "0")} ON   -oo +0 POST
+`;
+            scnText += `/fxrtn/${n}/grp %00000000 %000000
+`;
+          }
+          for (let i = 1; i <= 16; i++) {
+            let n = String(i).padStart(2, "0");
+            scnText += `/bus/${n}/config "" 1 OFF ${i}
+`;
+            scnText += `/bus/${n}/dyn OFF COMP PEAK LIN -26.0 3.0 2 8.00 71 0.03  538 POST 0 100 OFF
+`;
+            scnText += `/bus/${n}/dyn/filter OFF 3.0 1k17
+`;
+            scnText += `/bus/${n}/insert OFF POST OFF
+`;
+            scnText += `/bus/${n}/eq OFF
+`;
+            for (let j = 1; j <= 6; j++) scnText += `/bus/${n}/eq/${j} PEQ 100.0 +0.00 2.0
+`;
+            scnText += `/bus/${n}/mix ON   -oo ON +0 OFF   -oo
+`;
+            for (let j = 1; j <= 6; j++) scnText += `/bus/${n}/mix/${String(j).padStart(2, "0")} ON   -oo +0 POST
+`;
+            scnText += `/bus/${n}/grp %00000000 %000000
+`;
+          }
+          for (let i = 1; i <= 6; i++) {
+            let n = String(i).padStart(2, "0");
+            scnText += `/mtx/${n}/config "" 1 OFF ${i}
+`;
+            scnText += `/mtx/${n}/preamp +0.0 OFF OFF 24  79
+`;
+            scnText += `/mtx/${n}/dyn OFF COMP PEAK LIN -26.0 3.0 2 8.00 71 0.03  538 POST 0 100 OFF
+`;
+            scnText += `/mtx/${n}/dyn/filter OFF 3.0 1k17
+`;
+            scnText += `/mtx/${n}/insert OFF POST OFF
+`;
+            scnText += `/mtx/${n}/eq OFF
+`;
+            for (let j = 1; j <= 6; j++) scnText += `/mtx/${n}/eq/${j} PEQ 100.0 +0.00 2.0
+`;
+            scnText += `/mtx/${n}/mix ON   -oo ON +0 OFF   -oo
+`;
+          }
+          scnText += `/main/st/config "" 1 OFF 1
+`;
+          scnText += `/main/st/dyn OFF COMP PEAK LIN -26.0 3.0 2 8.00 71 0.03  538 POST 0 100 OFF
+`;
+          scnText += `/main/st/dyn/filter OFF 3.0 1k17
+`;
+          scnText += `/main/st/insert OFF POST OFF
+`;
+          scnText += `/main/st/eq OFF
+`;
+          for (let j = 1; j <= 6; j++) scnText += `/main/st/eq/${j} PEQ 100.0 +0.00 2.0
+`;
+          scnText += `/main/st/mix ON   -oo ON +0 OFF   -oo
+`;
+          for (let j = 1; j <= 6; j++) scnText += `/main/st/mix/${String(j).padStart(2, "0")} ON   -oo +0 POST
+`;
+          scnText += `/main/m/config "" 1 OFF 1
+`;
+          scnText += `/main/m/dyn OFF COMP PEAK LIN -26.0 3.0 2 8.00 71 0.03  538 POST 0 100 OFF
+`;
+          scnText += `/main/m/dyn/filter OFF 3.0 1k17
+`;
+          scnText += `/main/m/insert OFF POST OFF
+`;
+          scnText += `/main/m/eq OFF
+`;
+          for (let j = 1; j <= 6; j++) scnText += `/main/m/eq/${j} PEQ 100.0 +0.00 2.0
+`;
+          scnText += `/main/m/mix ON   -oo ON +0 OFF   -oo
+`;
+          for (let j = 1; j <= 6; j++) scnText += `/main/m/mix/${String(j).padStart(2, "0")} ON   -oo +0 POST
+`;
+          if (state.dcas) {
+            state.dcas.forEach((dca, i) => {
+              const dbVal = linToDbStr(dca.fader || 0);
+              const colIdx = dca.color !== void 0 ? dca.color : 0;
+              scnText += `/dca/${i + 1} ${dca.mute ? "OFF" : "ON"} ${dbVal} "${dca.name || ""}" ${dca.icon || 1} ${COLORS[colIdx] || "OFF"}
+`;
+            });
+          }
+          for (let i = 1; i <= 8; i++) scnText += `/fx/${i} HALL INS INS 0
+`;
+          for (let i = 1; i <= 16; i++) {
+            let n = String(i).padStart(2, "0");
+            scnText += `/outputs/main/${n} OFF OFF OFF OFF OFF OFF OFF
+`;
+          }
+          for (let i = 1; i <= 6; i++) {
+            let n = String(i).padStart(2, "0");
+            scnText += `/outputs/aux/${n} OFF OFF OFF
+`;
+          }
+          for (let i = 1; i <= 16; i++) {
+            let n = String(i).padStart(2, "0");
+            scnText += `/outputs/p16/${n} OFF OFF OFF OFF
+`;
+          }
+          for (let i = 1; i <= 2; i++) {
+            let n = String(i).padStart(2, "0");
+            scnText += `/outputs/aes/${n} OFF OFF OFF
+`;
+          }
+          for (let i = 1; i <= 2; i++) {
+            let n = String(i).padStart(2, "0");
+            scnText += `/outputs/rec/${n} OFF OFF
+`;
+          }
+          for (let i = 0; i <= 127; i++) {
+            let n = String(i).padStart(3, "0");
+            scnText += `/headamp/${n} 0.0 OFF
+`;
+          }
+          if (r.matrix) {
+            scnText += `#ROUTING_MATRIX_JSON# ${JSON.stringify(r.matrix)}
+`;
+          }
+          if (r.outputMatrix) {
+            scnText += `#OUTPUT_MATRIX_JSON# ${JSON.stringify(r.outputMatrix)}
+`;
+          }
+          if (download) {
+            const blob = new Blob([scnText], { type: "text/plain" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `${String(scene.name || "scene").replace(/[^a-zA-Z0-9_-]/g, "_")}.scn`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1e3);
+          }
+          return scnText;
+        }
+        /**
+         * Export current mixer state as .scn via Electron dialog when available, else Blob download.
+         */
+        async exportCurrentScene(idx = 0) {
+          const scenes = this.getScenes();
+          const scene = scenes[idx] || { name: `Scene_${String(idx).padStart(2, "0")}` };
+          const text = this.buildScnText(idx);
+          if (window.electronAPI?.saveSceneText) {
+            const result = await window.electronAPI.saveSceneText({
+              defaultPath: `${String(scene.name || "scene").replace(/[^a-zA-Z0-9_-]/g, "_")}.scn`,
+              content: text
+            });
+            if (result?.canceled) return { ok: false, canceled: true };
+            if (!result?.ok) throw new Error(result?.error || "Failed to write scene file");
+            return { ok: true, path: result.path };
+          }
+          this.exportToSCN(idx, { download: true });
+          return { ok: true };
+        }
+        /** Build SCN text for slot idx (uses live mixer state + slot name). */
+        buildScnText(idx) {
+          return this.exportToSCN(idx, { download: false });
+        }
+        async importSceneFromDialog() {
+          if (window.electronAPI?.openSceneText) {
+            const result = await window.electronAPI.openSceneText();
+            if (result?.canceled) return { ok: false, canceled: true };
+            if (!result?.ok) return { ok: false, error: result?.error || "Open failed" };
+            try {
+              this.importFromSCNFile(result.text);
+              return { ok: true };
+            } catch (e) {
+              return { ok: false, error: e.message };
+            }
+          }
+          return new Promise((resolve) => {
+            const input = document.createElement("input");
+            input.type = "file";
+            input.accept = ".scn,text/plain";
+            input.onchange = async () => {
+              const file = input.files?.[0];
+              if (!file) {
+                resolve({ ok: false, canceled: true });
+                return;
+              }
+              try {
+                const text = await file.text();
+                this.importFromSCNFile(text);
+                resolve({ ok: true });
+              } catch (e) {
+                resolve({ ok: false, error: e.message });
+              }
+            };
+            input.click();
+          });
+        }
+        /**
+         * Parse native Behringer X32 .scn file text
+         */
+        parseSCNText(scnText) {
+          const lines = scnText.split("\n");
+          const newState = JSON.parse(JSON.stringify(mixerState.getState()));
+          if (!newState.routing) {
+            newState.routing = {
+              inputs: { block1: "LOCAL1-8", block2: "LOCAL9-16", block3: "LOCAL17-24", block4: "LOCAL25-32" },
+              aes50a: ["OUT1-8", "OUT9-16", "OUT1-8", "OUT9-16", "P161-8", "P169-16"],
+              aes50b: ["OUT1-8", "OUT9-16", "OUT9-16", "OUT9-16", "P161-8", "P169-16"],
+              card: ["LOCAL1-8", "LOCAL9-16", "LOCAL17-24", "LOCAL25-32"],
+              out: ["OUT1-4", "OUT5-8", "OUT9-12", "OUT13-16"],
+              matrix: Array(128).fill(null).map(() => Array(32).fill(false)),
+              hardwarePorts: {
+                localOut: ["OUT1-4", "OUT5-8", "OUT9-12", "OUT13-16"],
+                aes50aOut: ["OUT1-8", "OUT9-16", "P161-8", "P169-16"],
+                aes50bOut: ["OUT1-8", "OUT9-16", "P161-8", "P169-16"],
+                cardOut: ["LOCAL1-8", "LOCAL9-16", "LOCAL17-24", "LOCAL25-32"]
+              }
+            };
+          }
+          lines.forEach((line) => {
+            line = line.trim();
+            if (!line) return;
+            if (line.startsWith("/config/routing/IN")) {
+              const parts = line.split(/\s+/);
+              if (parts.length >= 5) {
+                newState.routing.inputs = { block1: fromSCNRouting(parts[1]), block2: fromSCNRouting(parts[2]), block3: fromSCNRouting(parts[3]), block4: fromSCNRouting(parts[4]) };
+              }
+            } else if (line.startsWith("/config/routing/AES50A")) {
+              const parts = line.split(/\s+/).slice(1);
+              if (parts.length >= 6) newState.routing.aes50a = parts.map(fromSCNRouting);
+            } else if (line.startsWith("/config/routing/AES50B")) {
+              const parts = line.split(/\s+/).slice(1);
+              if (parts.length >= 6) newState.routing.aes50b = parts.map(fromSCNRouting);
+            } else if (line.startsWith("/config/routing/CARD")) {
+              const parts = line.split(/\s+/).slice(1);
+              if (parts.length >= 4) newState.routing.card = parts.map(fromSCNRouting);
+            } else if (line.startsWith("/config/routing/OUT")) {
+              const parts = line.split(/\s+/).slice(1);
+              if (parts.length >= 4) newState.routing.out = parts.map(fromSCNRouting);
+            } else if (line.startsWith("#ROUTING_MATRIX_JSON#")) {
+              try {
+                const jsonStr = line.replace("#ROUTING_MATRIX_JSON#", "").trim();
+                newState.routing.matrix = JSON.parse(jsonStr);
+              } catch (e) {
+              }
+            } else if (line.startsWith("#OUTPUT_MATRIX_JSON#")) {
+              try {
+                const jsonStr = line.replace("#OUTPUT_MATRIX_JSON#", "").trim();
+                newState.routing.outputMatrix = JSON.parse(jsonStr);
+              } catch (e) {
+              }
+            } else if (line.startsWith("/ch/")) {
+              const parts = line.split(/\s+/);
+              const pathParts = parts[0].split("/");
+              const chIdx = parseInt(pathParts[2], 10) - 1;
+              if (chIdx >= 0 && chIdx < 32 && newState.channels[chIdx]) {
+                const ch = newState.channels[chIdx];
+                if (pathParts[3] === "config") {
+                  const matchName = line.match(/"([^"]*)"/);
+                  if (matchName) ch.name = matchName[1];
+                  const lastIdx = parts.length - 1;
+                  if (lastIdx > 1) {
+                    const colorStr = parts[lastIdx - 1];
+                    const cIdx = COLORS.indexOf(colorStr);
+                    if (cIdx >= 0) ch.color = cIdx;
+                  }
+                } else if (pathParts[3] === "mix" && pathParts.length === 4) {
+                  ch.mute = parts[1] === "OFF";
+                  ch.fader = dbStrToLin(parts[2]);
+                } else if (pathParts[3] === "eq" && pathParts.length === 5) {
+                  const bandIdx = parseInt(pathParts[4], 10) - 1;
+                  if (ch.eq && ch.eq.bands && bandIdx >= 0 && bandIdx < ch.eq.bands.length) {
+                    ch.eq.bands[bandIdx].freq = parseFreq(parts[2]);
+                    ch.eq.bands[bandIdx].gain = parseFloat(parts[3]);
+                  }
+                } else if (pathParts[3] === "mix" && pathParts.length === 5) {
+                  const sendIdx = parseInt(pathParts[4], 10) - 1;
+                  if (ch.sends && sendIdx >= 0 && sendIdx < ch.sends.length) {
+                    ch.sends[sendIdx] = dbStrToLin(parts[2]);
+                  }
+                } else if (pathParts[3] === "grp") {
+                  const maskStr = parts[1];
+                  if (maskStr && maskStr.startsWith("%")) {
+                    ch.dcaMask = parseInt(maskStr.substring(1), 2);
+                  }
+                }
+              }
+            } else if (line.startsWith("/dca/")) {
+              const parts = line.split(/\s+/);
+              const pathParts = parts[0].split("/");
+              const dcaIdx = parseInt(pathParts[2], 10) - 1;
+              if (dcaIdx >= 0 && dcaIdx < 8 && newState.dcas[dcaIdx]) {
+                const dca = newState.dcas[dcaIdx];
+                dca.mute = parts[1] === "OFF";
+                dca.fader = dbStrToLin(parts[2]);
+                const matchName = line.match(/"([^"]*)"/);
+                if (matchName) dca.name = matchName[1];
+                const colorStr = parts[parts.length - 1];
+                const cIdx = COLORS.indexOf(colorStr);
+                if (cIdx >= 0) dca.color = cIdx;
+              }
+            }
+          });
+          return newState;
+        }
+        importFromSCNFile(fileText) {
+          try {
+            const newState = this.parseSCNText(fileText);
+            if (newState) {
+              mixerState.updateState(newState);
+            }
+          } catch (e) {
+            console.error("Error importing SCN file:", e);
+          }
+        }
+      };
+      sceneManager = new SceneManager();
     }
   });
 
@@ -3482,82 +4115,154 @@
   var init_SceneManagementView = __esm({
     "src/components/routing/SceneManagementView.js"() {
       init_mixerState();
+      init_sceneManager();
+      init_domSafe();
       SceneManagementView = class {
         constructor(containerEl) {
           this.container = containerEl;
           this.unsubscribe = null;
+          this.selectedIdx = 0;
+          this.statusMsg = "";
         }
         mount() {
           this.render();
-          this.unsubscribe = mixerState.subscribe(() => this.update());
+          this.unsubscribe = mixerState.subscribe(() => this.updateSafes());
         }
         unmount() {
           if (this.unsubscribe) this.unsubscribe();
           this.container.innerHTML = "";
         }
+        _setStatus(msg) {
+          this.statusMsg = msg || "";
+          const el = this.container.querySelector("#scene-status-msg");
+          if (el) el.textContent = this.statusMsg;
+        }
         render() {
-          const data = Array.from({ length: 100 }, (_, i) => ({
-            id: String(i).padStart(2, "0"),
-            name: "",
-            importData: "",
-            status: "",
-            selected: i === 0
-          }));
-          const rows = data.map((row) => `
-      <tr style="background-color: ${row.selected ? "var(--accent-orange)" : "transparent"}; color: ${row.selected ? "#000" : "inherit"}; border-bottom: 1px solid var(--border-subtle);">
-        <td style="padding: 8px 12px; opacity: 0.7;">${row.id}</td>
-        <td style="padding: 8px 12px; font-weight: ${row.selected ? "700" : "400"};">${row.name}</td>
-        <td style="padding: 8px 12px; opacity: 0.7;">${row.importData}</td>
-        <td style="padding: 8px 12px; opacity: 0.7;">${row.status}</td>
-        <td style="padding: 8px 12px; border-left: 1px solid rgba(255,255,255,0.05);"></td>
-        <td style="padding: 8px 12px; border-left: 1px solid rgba(255,255,255,0.05);"></td>
-        <td style="padding: 8px 12px; border-left: 1px solid rgba(255,255,255,0.05);"></td>
-        <td style="padding: 8px 12px; border-left: 1px solid rgba(255,255,255,0.05);"></td>
-        <td style="padding: 8px 12px; border-left: 1px solid rgba(255,255,255,0.05);"></td>
-        <td style="padding: 8px 12px; border-left: 1px solid rgba(255,255,255,0.05);"></td>
-        <td style="padding: 8px 12px; border-left: 1px solid rgba(255,255,255,0.05);"></td>
-        <td style="padding: 8px 12px; border-left: 1px solid rgba(255,255,255,0.05);"></td>
-      </tr>
-    `).join("");
+          const scenes = sceneManager.getSceneList();
+          const safes = mixerState.state.recallSafe || {};
+          const rows = scenes.map((row) => {
+            const selected = row.index === this.selectedIdx;
+            const hasData = !!row.name;
+            return `
+      <tr data-scene-idx="${row.index}" style="background-color: ${selected ? "var(--accent-orange)" : "transparent"}; color: ${selected ? "#000" : "inherit"}; border-bottom: 1px solid var(--border-subtle); cursor:pointer;">
+        <td style="padding: 8px 12px; opacity: 0.7;">${escapeHtml(row.id)}</td>
+        <td style="padding: 8px 12px; font-weight: ${selected ? "700" : "400"};">${escapeHtml(row.name || "")}</td>
+        <td style="padding: 8px 12px; opacity: 0.7;">${hasData ? "Local slot" : ""}</td>
+        <td style="padding: 8px 12px; opacity: 0.7;">${hasData ? "Saved" : "Empty"}</td>
+        <td style="padding: 8px 12px;" colspan="8"></td>
+      </tr>`;
+          }).join("");
+          const safeBtn = (key, label) => {
+            const on = !!safes[key];
+            return `<button class="strip-btn recall-safe-btn ${on ? "active" : ""}" data-safe="${key}" style="padding: 4px 12px; height: auto; background: ${on ? "var(--accent-green)" : "transparent"}; color: ${on ? "#000" : "var(--text-muted)"}; font-weight:800; border-radius: 4px;">${escapeHtml(label)}</button>`;
+          };
           this.container.innerHTML = `
       <div style="padding: 20px; font-family: var(--font-main);">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-          <h3 style="margin: 0; font-size: 13px; font-weight: 500; letter-spacing: 1px; color: #fff;">SCENE MANAGEMENT & RECALL SAFE AUDITOR</h3>
-          <div style="display: flex; gap: 8px; align-items: center;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap:12px; flex-wrap:wrap;">
+          <h3 style="margin: 0; font-size: 13px; font-weight: 500; letter-spacing: 1px; color: #fff;">SCENE MANAGEMENT</h3>
+          <div style="display: flex; gap: 8px; align-items: center; flex-wrap:wrap;">
             <span style="font-size: 11px; font-weight:700; color: var(--accent-orange); font-family:var(--font-mono);">RECALL SAFES:</span>
-            <button class="strip-btn recall-safe-btn active" data-safe="routing" style="padding: 4px 12px; height: auto; background: var(--accent-green); color: #000; font-weight:800; border-radius: 4px;">\u{1F512} Routing Patch</button>
-            <button class="strip-btn recall-safe-btn active" data-safe="talkback" style="padding: 4px 12px; height: auto; background: var(--accent-green); color: #000; font-weight:800; border-radius: 4px;">\u{1F512} Talkback/Mon</button>
-            <button class="strip-btn recall-safe-btn active" data-safe="matrixEq" style="padding: 4px 12px; height: auto; background: var(--accent-green); color: #000; font-weight:800; border-radius: 4px;">\u{1F512} Matrix Out EQ</button>
-            <button class="strip-btn recall-safe-btn active" data-safe="masterSetup" style="padding: 4px 12px; height: auto; background: var(--accent-green); color: #000; font-weight:800; border-radius: 4px;">\u{1F512} Master Setup</button>
+            ${safeBtn("routing", "Routing Patch")}
+            ${safeBtn("talkback", "Talkback/Mon")}
+            ${safeBtn("matrixEq", "Matrix Out EQ")}
+            ${safeBtn("masterSetup", "Master Setup")}
           </div>
         </div>
-        <div style="background: var(--bg-surface-2); border-radius: 6px; overflow: hidden; border: 1px solid var(--border-subtle);">
+
+        <div style="display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap; align-items:center;">
+          <input id="scene-name-input" type="text" placeholder="Scene name" style="flex:1; min-width:160px; padding:8px 10px; background:#111; color:#fff; border:1px solid var(--border-subtle); border-radius:4px; font-weight:700;">
+          <button id="btn-scene-save" class="action-btn" style="background:var(--accent-blue); color:#fff; border:none;">Save Slot</button>
+          <button id="btn-scene-load" class="action-btn">Recall Slot</button>
+          <button id="btn-scene-export" class="action-btn">Export .scn</button>
+          <button id="btn-scene-import" class="action-btn">Import .scn</button>
+          <span id="scene-status-msg" style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono);"></span>
+        </div>
+
+        <div style="background: var(--bg-surface-2); border-radius: 6px; overflow: auto; max-height: 60vh; border: 1px solid var(--border-subtle);">
           <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 13px;">
-            <thead style="background: rgba(255,255,255,0.03); border-bottom: 1px solid var(--border-subtle);">
+            <thead style="background: rgba(255,255,255,0.03); border-bottom: 1px solid var(--border-subtle); position:sticky; top:0;">
               <tr>
                 <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">ID</th>
                 <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">NAME</th>
-                <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">IMPORT DATA</th>
+                <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">SOURCE</th>
                 <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">STATUS</th>
-                <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">Chat ...</th>
-                <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">MIDI</th>
-                <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">ROUTING</th>
-                <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">PANNING</th>
-                <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">RECORDER</th>
-                <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">MUTE GRP</th>
-                <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">UTILITY</th>
-                <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);">Talk...</th>
+                <th style="padding: 10px 12px; font-weight: 500; color: var(--text-muted);" colspan="8">NOTES</th>
               </tr>
             </thead>
-            <tbody>
-              ${rows}
-            </tbody>
+            <tbody>${rows}</tbody>
           </table>
         </div>
       </div>
     `;
+          this._bindEvents();
+          this._setStatus(this.statusMsg);
+        }
+        _bindEvents() {
+          this.container.querySelectorAll("[data-scene-idx]").forEach((row) => {
+            row.addEventListener("click", () => {
+              this.selectedIdx = parseInt(row.dataset.sceneIdx, 10);
+              const scene = sceneManager.getScenes()[this.selectedIdx];
+              const nameInput = this.container.querySelector("#scene-name-input");
+              if (nameInput) nameInput.value = scene?.name || `Scene ${String(this.selectedIdx).padStart(2, "0")}`;
+              this.render();
+            });
+          });
+          this.container.querySelectorAll(".recall-safe-btn").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const key = btn.dataset.safe;
+              if (!mixerState.state.recallSafe) mixerState.state.recallSafe = {};
+              mixerState.state.recallSafe[key] = !mixerState.state.recallSafe[key];
+              mixerState.notify();
+              this.render();
+            });
+          });
+          this.container.querySelector("#btn-scene-save")?.addEventListener("click", () => {
+            const name = this.container.querySelector("#scene-name-input")?.value?.trim() || `Scene ${String(this.selectedIdx).padStart(2, "0")}`;
+            sceneManager.saveScene(this.selectedIdx, name);
+            this._setStatus(`Saved slot ${String(this.selectedIdx).padStart(2, "0")}: ${name}`);
+            this.render();
+          });
+          this.container.querySelector("#btn-scene-load")?.addEventListener("click", () => {
+            const scenes = sceneManager.getScenes();
+            if (!scenes[this.selectedIdx]) {
+              this._setStatus(`Slot ${String(this.selectedIdx).padStart(2, "0")} is empty`);
+              return;
+            }
+            sceneManager.loadScene(this.selectedIdx);
+            this._setStatus(`Recalled slot ${String(this.selectedIdx).padStart(2, "0")}`);
+            this.render();
+          });
+          this.container.querySelector("#btn-scene-export")?.addEventListener("click", async () => {
+            try {
+              await sceneManager.exportCurrentScene(this.selectedIdx);
+              this._setStatus("Exported .scn");
+            } catch (err) {
+              console.error(err);
+              this._setStatus(`Export failed: ${err.message || err}`);
+            }
+          });
+          this.container.querySelector("#btn-scene-import")?.addEventListener("click", async () => {
+            try {
+              const result = await sceneManager.importSceneFromDialog();
+              if (result?.canceled) {
+                this._setStatus("Import canceled");
+                return;
+              }
+              this._setStatus(result?.ok ? "Imported .scn into mixer state" : `Import failed: ${result?.error || "unknown"}`);
+              this.render();
+            } catch (err) {
+              console.error(err);
+              this._setStatus(`Import failed: ${err.message || err}`);
+            }
+          });
+        }
+        updateSafes() {
+          if (!this.container.querySelector("#btn-scene-save")) return;
+          this.render();
         }
         update() {
+          this.updateSafes();
         }
       };
     }
@@ -3726,10 +4431,12 @@
       init_networkInspector();
       init_PortGuardOverlay();
       init_SyncGuardModal();
+      init_domSafe();
       ConnectDialogComponent = class {
-        constructor() {
+        constructor(options = {}) {
           this.container = null;
           this.unsubscribe = null;
+          this.onClose = typeof options.onClose === "function" ? options.onClose : null;
         }
         mount(containerEl) {
           this.container = containerEl;
@@ -3741,6 +4448,25 @@
           if (this.unsubscribe) this.unsubscribe();
           if (this.container) this.container.innerHTML = "";
         }
+        _closeDialog() {
+          if (this.onClose) {
+            this.onClose();
+            return;
+          }
+          if (this.container) this.container.style.display = "none";
+        }
+        _setStatusParts(msgEl, parts) {
+          if (!msgEl) return;
+          msgEl.textContent = "";
+          parts.forEach((part, idx) => {
+            if (idx > 0) msgEl.appendChild(document.createElement("br"));
+            const span = document.createElement("span");
+            if (part.bold) span.style.fontWeight = "800";
+            if (part.color) span.style.color = part.color;
+            span.textContent = part.text;
+            msgEl.appendChild(span);
+          });
+        }
         render() {
           this.container.innerHTML = `
       <div class="connect-dialog-overlay" style="position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.85); backdrop-filter:blur(6px); display: flex; align-items: center; justify-content: center; z-index: 9999;">
@@ -3749,6 +4475,9 @@
           <!-- Header -->
           <div style="border-bottom:1px solid var(--border-subtle); padding-bottom:10px; margin-bottom:16px;">
             <h3 style="margin:0; font-size:16px; font-weight:800; color:#fff; font-family:var(--font-mono);">CONSOLE NETWORK & OSC SETUP</h3>
+            <p style="margin:8px 0 0; font-size:11px; color:var(--text-muted); line-height:1.4;">
+              Hardware OSC sync is not available in this build. Use Virtual Simulator Mode for offline editing.
+            </p>
           </div>
 
           <!-- Hardware Port Guard Banner (Agent 2) -->
@@ -3759,7 +4488,7 @@
             <label style="font-size:11px; font-weight:700; color:var(--accent-orange); font-family:var(--font-mono);">CONSOLE ETHERNET IP TARGET:</label>
             <div style="display:flex; gap:8px; margin-top:4px;">
               <input type="text" class="ip-input" value="192.168.1.150" placeholder="192.168.1.150" style="flex:1; padding: 8px; background: #111; color: #fff; border: 1px solid var(--border-subtle); border-radius: 4px; font-family:var(--font-mono); font-size:12px;">
-              <button class="diag-btn strip-btn" style="padding:8px 12px; font-size:10px; font-weight:800; border-color:var(--accent-cyan);">\u{1F50D} RUN DIAGNOSTIC</button>
+              <button class="diag-btn strip-btn" style="padding:8px 12px; font-size:10px; font-weight:800; border-color:var(--accent-cyan);">RUN DIAGNOSTIC</button>
             </div>
           </div>
           
@@ -3768,7 +4497,7 @@
             <label style="font-size:11px; font-weight:700; color:var(--accent-cyan); font-family:var(--font-mono);">CONNECTION PROTOCOL:</label>
             <div style="display: flex; gap: 14px; margin-top: 5px; font-size:11px; color:#fff;">
               <label style="cursor:pointer; display:flex; align-items:center; gap:4px;"><input type="radio" name="conn_mode" value="virtual" checked> Virtual Simulator Mode</label>
-              <label style="cursor:pointer; display:flex; align-items:center; gap:4px;"><input type="radio" name="conn_mode" value="hardware"> Physical Hardware (OSC UDP)</label>
+              <label style="cursor:pointer; display:flex; align-items:center; gap:4px;"><input type="radio" name="conn_mode" value="hardware"> Physical Hardware (OSC UDP \u2014 preview only)</label>
             </div>
           </div>
 
@@ -3789,39 +4518,44 @@
             diagBtn.addEventListener("click", () => {
               const targetIp = this.container.querySelector(".ip-input").value || "192.168.1.150";
               const msgEl = this.container.querySelector(".status-msg");
-              if (msgEl) msgEl.textContent = "Scanning network interfaces...";
+              setText(msgEl, "Scanning network interfaces...");
               const check = NetworkInspector.inspectConnection("192.168.1.50", targetIp);
               NetworkInspector.runPingDiagnostic(targetIp).then((pingRes) => {
-                if (msgEl) {
-                  msgEl.innerHTML = `<b>${check.subnetMatch ? "\u2713 SUBNET MATCH" : "\u26A0\uFE0F SUBNET WARNING"}</b>: ${check.message}<br><span style="color:${pingRes.ok ? "#10b981" : "#ef4444"}">${pingRes.message}</span>`;
-                }
+                this._setStatusParts(msgEl, [
+                  {
+                    bold: true,
+                    color: check.subnetMatch ? "#10b981" : "#f59e0b",
+                    text: `${check.subnetMatch ? "SUBNET MATCH" : "SUBNET WARNING"}: ${check.message}`
+                  },
+                  {
+                    color: pingRes.ok ? "#10b981" : "#ef4444",
+                    text: pingRes.message
+                  }
+                ]);
               });
             });
           }
           this.container.querySelector(".close-btn").addEventListener("click", () => {
-            this.container.style.display = "none";
+            this._closeDialog();
           });
           this.container.querySelector(".connect-btn").addEventListener("click", () => {
             const ip = this.container.querySelector(".ip-input").value || "192.168.1.150";
             const mode = this.container.querySelector('input[name="conn_mode"]:checked').value;
             SyncGuardModal.renderModal(
-              // PULL Confirm
               () => {
                 mixerState.state.connectionMode = mode;
                 mixerState.state.mixerIp = ip;
-                mixerState.state.connected = true;
+                mixerState.state.connected = mode === "virtual";
                 mixerState.notify();
-                this.container.style.display = "none";
+                this._closeDialog();
               },
-              // PUSH Confirm
               () => {
                 mixerState.state.connectionMode = mode;
                 mixerState.state.mixerIp = ip;
-                mixerState.state.connected = true;
+                mixerState.state.connected = mode === "virtual";
                 mixerState.notify();
-                this.container.style.display = "none";
+                this._closeDialog();
               },
-              // Cancel
               () => {
               }
             );
@@ -3832,7 +4566,13 @@
           const state = mixerState.state;
           const msgEl = this.container.querySelector(".status-msg");
           if (msgEl && state.connected) {
-            msgEl.innerHTML = `<span style="color:#10b981; font-weight:800;">\u25CF CONNECTED</span> to ${state.mixerIp} (${state.connectionMode || "Hardware"})`;
+            this._setStatusParts(msgEl, [
+              {
+                bold: true,
+                color: "#10b981",
+                text: `${state.connectionMode === "virtual" ? "VIRTUAL MODE" : "CONNECTED (local flags only)"}: ${state.mixerIp}`
+              }
+            ]);
           }
         }
       };
@@ -4879,6 +5619,7 @@
 
   // src/components/dsp/InspectorPanel.js
   init_mixerState();
+  init_domSafe();
 
   // src/components/dsp/EQVisualizer.js
   init_mixerState();
@@ -5198,7 +5939,7 @@
           if (!ch) return;
           const [domain, key] = path.split(".");
           const val = parser ? parser(e) : e.target.type === "checkbox" ? e.target.checked : e.target.value;
-          mixerState.updateChannel(ch.id, { [domain]: { ...ch[domain], [key]: val } });
+          mixerState.updateSelectedStrip({ [domain]: { ...ch[domain], [key]: val } });
         });
       };
       const num = (e) => parseFloat(e.target.value);
@@ -5340,31 +6081,31 @@
         `;
       this.container.querySelector(".gain-slider").addEventListener("input", (e) => {
         const ch = mixerState.getSelectedChannelObj();
-        if (ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, gain: parseFloat(e.target.value) } });
+        if (ch.preamp) mixerState.updateSelectedStrip({ preamp: { ...ch.preamp, gain: parseFloat(e.target.value) } });
       });
       this.container.querySelector(".phantom-btn").addEventListener("click", () => {
         const ch = mixerState.getSelectedChannelObj();
-        if (ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, phantom: !ch.preamp.phantom } });
+        if (ch.preamp) mixerState.updateSelectedStrip({ preamp: { ...ch.preamp, phantom: !ch.preamp.phantom } });
       });
       this.container.querySelector(".phase-btn").addEventListener("click", () => {
         const ch = mixerState.getSelectedChannelObj();
-        if (ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, invert: !ch.preamp.invert } });
+        if (ch.preamp) mixerState.updateSelectedStrip({ preamp: { ...ch.preamp, invert: !ch.preamp.invert } });
       });
       this.container.querySelector(".hpf-toggle").addEventListener("change", (e) => {
         const ch = mixerState.getSelectedChannelObj();
-        if (ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, hpfOn: e.target.checked } });
+        if (ch.preamp) mixerState.updateSelectedStrip({ preamp: { ...ch.preamp, hpfOn: e.target.checked } });
       });
       this.container.querySelector(".hpf-slider").addEventListener("input", (e) => {
         const ch = mixerState.getSelectedChannelObj();
-        if (ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, hpfFreq: parseFloat(e.target.value) } });
+        if (ch.preamp) mixerState.updateSelectedStrip({ preamp: { ...ch.preamp, hpfFreq: parseFloat(e.target.value) } });
       });
       this.container.querySelector(".hpf-slope").addEventListener("change", (e) => {
         const ch = mixerState.getSelectedChannelObj();
-        if (ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, hpSlope: parseInt(e.target.value, 10) } });
+        if (ch.preamp) mixerState.updateSelectedStrip({ preamp: { ...ch.preamp, hpSlope: parseInt(e.target.value, 10) } });
       });
       this.container.querySelector(".delay-slider").addEventListener("input", (e) => {
         const ch = mixerState.getSelectedChannelObj();
-        if (ch.preamp) mixerState.updateChannel(ch.id, { preamp: { ...ch.preamp, delayMs: parseFloat(e.target.value) } });
+        if (ch.preamp) mixerState.updateSelectedStrip({ preamp: { ...ch.preamp, delayMs: parseFloat(e.target.value) } });
       });
     }
     update() {
@@ -5591,6 +6332,7 @@
   };
 
   // src/components/dsp/InspectorPanel.js
+  init_sceneManager();
   var InspectorPanelComponent = class {
     constructor(containerEl) {
       this.container = containerEl;
@@ -5607,20 +6349,23 @@
       if (this.activeSubComp) this.activeSubComp.unmount?.();
     }
     render() {
-      const ch = mixerState.getSelectedChannelObj ? mixerState.getSelectedChannelObj() : mixerState.state.channels && mixerState.state.channels[0] || { id: 1, name: "Ch 1" };
-      const chNumStr = typeof ch.id === "number" ? String(ch.id).padStart(2, "0") : String(ch.id).replace(/\D/g, "").padStart(2, "0");
+      const selected = mixerState.getSelectedStrip ? mixerState.getSelectedStrip() : { target: mixerState.getSelectedChannelObj?.() || mixerState.state.channels[0], kind: "ch" };
+      const ch = selected.target || { id: 1, name: "Ch 1", num: 1 };
+      const labelPrefix = selected.kind === "bus" ? "BUS" : selected.kind === "dca" ? "DCA" : selected.kind === "main" ? "MAIN" : "CH";
+      const chNumStr = String(ch.num ?? (String(ch.id).replace(/\D/g, "") || "1")).padStart(2, "0");
+      const safeName = escapeHtml(ch.name || "Channel");
       this.container.innerHTML = `
       <div class="inspector-nav-row" style="display:flex; align-items:center; justify-content:space-between; padding:8px 12px; background:var(--bg-surface-2); border-bottom:1px solid var(--border-subtle);">
         <div class="pill-tab-group" style="display:flex; gap:6px;">
-          <button class="pill-tab-btn ${this.activeTab === "home" ? "active" : ""}" data-tab="home" style="padding:4px 12px; font-size:11px; font-weight:700;">\u{1F3E0} HOME</button>
-          <button class="pill-tab-btn ${this.activeTab === "eq" ? "active" : ""}" data-tab="eq" style="padding:4px 12px; font-size:11px; font-weight:700;">\u{1F4C8} EQ</button>
-          <button class="pill-tab-btn ${this.activeTab === "preamp" ? "active" : ""}" data-tab="preamp" style="padding:4px 12px; font-size:11px; font-weight:700;">\u{1F39A} PREAMP</button>
-          <button class="pill-tab-btn ${this.activeTab === "dyn" ? "active" : ""}" data-tab="dyn" style="padding:4px 12px; font-size:11px; font-weight:700;">\u26A1 GATE / COMP</button>
-          <button class="pill-tab-btn ${this.activeTab === "insert" ? "active" : ""}" data-tab="insert" style="padding:4px 12px; font-size:11px; font-weight:700;">\u{1F50C} INSERT</button>
-          <button class="pill-tab-btn ${this.activeTab === "scenes" ? "active" : ""}" data-tab="scenes" style="padding:4px 12px; font-size:11px; font-weight:700; border-color:var(--accent-orange);">\u{1F3AC} SCENES</button>
+          <button class="pill-tab-btn ${this.activeTab === "home" ? "active" : ""}" data-tab="home" style="padding:4px 12px; font-size:11px; font-weight:700;">HOME</button>
+          <button class="pill-tab-btn ${this.activeTab === "eq" ? "active" : ""}" data-tab="eq" style="padding:4px 12px; font-size:11px; font-weight:700;">EQ</button>
+          <button class="pill-tab-btn ${this.activeTab === "preamp" ? "active" : ""}" data-tab="preamp" style="padding:4px 12px; font-size:11px; font-weight:700;">PREAMP</button>
+          <button class="pill-tab-btn ${this.activeTab === "dyn" ? "active" : ""}" data-tab="dyn" style="padding:4px 12px; font-size:11px; font-weight:700;">GATE / COMP</button>
+          <button class="pill-tab-btn ${this.activeTab === "insert" ? "active" : ""}" data-tab="insert" style="padding:4px 12px; font-size:11px; font-weight:700;">INSERT</button>
+          <button class="pill-tab-btn ${this.activeTab === "scenes" ? "active" : ""}" data-tab="scenes" style="padding:4px 12px; font-size:11px; font-weight:700; border-color:var(--accent-orange);">SCENES</button>
         </div>
         <div style="font-size:11px; font-weight:700; color:var(--text-muted); font-family:var(--font-mono);">
-          SELECTED: <span id="insp-ch-title" style="color:var(--accent-orange); font-weight:800;">CH${chNumStr} [${ch.name || "Channel"}]</span>
+          SELECTED: <span id="insp-ch-title" style="color:var(--accent-orange); font-weight:800;">${labelPrefix}${chNumStr} [${safeName}]</span>
         </div>
       </div>
       <div id="inspector-main-view" style="flex:1; overflow:hidden; display:flex; min-height:0; background:var(--bg-surface-1);"></div>
@@ -5674,12 +6419,15 @@
       }
     }
     _renderHomeView(el) {
-      const ch = mixerState.getSelectedChannelObj ? mixerState.getSelectedChannelObj() : mixerState.state.channels && mixerState.state.channels[0] || { id: 1, name: "Ch 1" };
+      const selected = mixerState.getSelectedStrip ? mixerState.getSelectedStrip() : { target: mixerState.getSelectedChannelObj?.() || mixerState.state.channels[0], kind: "ch" };
+      const ch = selected.target || { id: 1, name: "Ch 1" };
       const preamp = ch.preamp || { gain: 0, phantom: false, invert: false, hpfOn: true, hpfFreq: 80 };
       const gate = ch.gate || { on: false, thresh: -40 };
       const comp = ch.comp || { on: true, thresh: -18, ratio: 3.5, model: "VCA" };
       const insert = ch.insert || { on: true, pos: "POST", slot: 1, type: "FX 1: Vintage Room" };
       const eq = ch.eq || { on: true };
+      const safeName = escapeHtml(ch.name || "Channel");
+      const safeSource = escapeHtml(ch.source != null ? String(ch.source) : "LOCAL 1");
       el.innerHTML = `
       <div style="display:flex; flex-direction:column; width:100%; height:100%; padding:14px; gap:14px; overflow-y:auto;">
         
@@ -5687,8 +6435,8 @@
         <div class="glass-panel" style="display:flex; align-items:center; justify-content:space-between; padding:10px 16px; background:rgba(0,0,0,0.3); border:1px solid var(--border-subtle); border-radius:6px;">
           <div style="display:flex; align-items:center; gap:12px;">
             <div style="width:14px; height:14px; border-radius:3px; background:${ch.colorHex || "var(--accent-orange)"};"></div>
-            <span style="font-size:16px; font-weight:800; color:#fff; font-family:var(--font-mono);">${ch.name || "Channel"}</span>
-            <span style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono);">[Source: ${ch.source || "LOCAL 1"}]</span>
+            <span style="font-size:16px; font-weight:800; color:#fff; font-family:var(--font-mono);">${safeName}</span>
+            <span style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono);">[Source: ${safeSource}]</span>
           </div>
 
           <div style="display:flex; gap:10px; font-size:11px; font-family:var(--font-mono);">
@@ -5814,27 +6562,19 @@
       }
     }
     _renderScenesView(el) {
-      let scenes = [];
-      try {
-        const raw = localStorage.getItem("x32_scenes");
-        if (raw) scenes = JSON.parse(raw);
-      } catch (e) {
-        scenes = [];
-      }
-      const defaultRows = [
-        { id: 10, name: "MRCC Setup", type: "X32 Import Data", status: "Online" },
-        { id: 20, name: "Soundcheck", type: "X32 Import Scene", status: "Online" },
-        { id: 40, name: "Show Start", type: "X32 Import Scene", status: "Online" },
-        { id: 50, name: "Intermission", type: "X32 Import Scene", status: "Online" },
-        { id: 60, name: "Act 2", type: "X32 Import Scene", status: "Online", active: true },
-        { id: 70, name: "Keys Bass 1", type: "Snapshots", status: "Online" },
-        { id: 80, name: "Keys Bass 2", type: "Snapshots", status: "Online" }
-      ].concat(scenes);
+      const stored = sceneManager.getSceneList().filter((s) => s.name);
+      const rows = stored.length ? stored.map((s) => ({
+        id: s.id,
+        index: s.index,
+        name: s.name,
+        type: "Local Slot",
+        status: "Saved"
+      })) : [{ id: "--", index: -1, name: "No saved scenes yet \u2014 use SCENES sidebar to save a slot", type: "\u2014", status: "Empty" }];
       el.innerHTML = `
       <div class="scene-table-container" style="flex:1; overflow-y:auto; padding:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-          <h3 style="margin:0; font-size:14px; font-weight:800; color:var(--accent-orange); font-family:var(--font-mono);">\u{1F3AC} SCENE & SNAPSHOT MANAGEMENT</h3>
-          <span style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono);">100 Scene Slots Available</span>
+          <h3 style="margin:0; font-size:14px; font-weight:800; color:var(--accent-orange); font-family:var(--font-mono);">SCENE & SNAPSHOT MANAGEMENT</h3>
+          <span style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono);">${stored.length} saved / 100 slots</span>
         </div>
         <table class="scene-table" style="width:100%; border-collapse:collapse; text-align:left; font-size:12px;">
           <thead>
@@ -5843,26 +6583,18 @@
               <th style="padding:8px 12px;">NAME</th>
               <th style="padding:8px 12px;">TYPE</th>
               <th style="padding:8px 12px;">STATUS</th>
-              <th style="padding:8px 12px; text-align:center">ROUTING</th>
-              <th style="padding:8px 12px; text-align:center">OUTPUT PATCH</th>
-              <th style="padding:8px 12px; text-align:center">PREAMP</th>
-              <th style="padding:8px 12px; text-align:center">CONFIG</th>
               <th style="padding:8px 12px; width:80px; text-align:right">ACTIONS</th>
             </tr>
           </thead>
           <tbody>
-            ${defaultRows.map((s) => `
-              <tr class="${s.active ? "selected" : ""}" data-scene-id="${s.id}" style="border-bottom:1px solid rgba(255,255,255,0.04); background:${s.active ? "rgba(245,158,11,0.15)" : "transparent"};">
-                <td style="padding:8px 12px; font-family:var(--font-mono); font-weight:800; color:var(--accent-orange);">${s.id}</td>
-                <td style="padding:8px 12px; font-weight:700; color:#fff;">${s.name}</td>
-                <td style="padding:8px 12px; color:var(--text-muted); font-size:11px;">${s.type || "\u2014"}</td>
-                <td style="padding:8px 12px;"><span style="color:${s.active ? "#10b981" : "var(--text-muted)"}">\u25CF ${s.status}</span></td>
-                <td style="padding:8px 12px; text-align:center">\u2713</td>
-                <td style="padding:8px 12px; text-align:center">\u2713</td>
-                <td style="padding:8px 12px; text-align:center">\u2713</td>
-                <td style="padding:8px 12px; text-align:center">\u2713</td>
+            ${rows.map((s) => `
+              <tr data-scene-id="${s.index}" style="border-bottom:1px solid rgba(255,255,255,0.04);">
+                <td style="padding:8px 12px; font-family:var(--font-mono); font-weight:800; color:var(--accent-orange);">${escapeHtml(s.id)}</td>
+                <td style="padding:8px 12px; font-weight:700; color:#fff;">${escapeHtml(s.name)}</td>
+                <td style="padding:8px 12px; color:var(--text-muted); font-size:11px;">${escapeHtml(s.type || "\u2014")}</td>
+                <td style="padding:8px 12px;"><span style="color:var(--text-muted)">\u25CF ${escapeHtml(s.status)}</span></td>
                 <td style="padding:8px 12px; text-align:right">
-                  <button class="strip-btn active" style="font-size:9px; padding:3px 8px" data-load="${s.id}">RECALL</button>
+                  ${s.index >= 0 ? `<button class="strip-btn active" style="font-size:9px; padding:3px 8px" data-load="${s.index}">RECALL</button>` : ""}
                 </td>
               </tr>
             `).join("")}
@@ -5870,20 +6602,22 @@
         </table>
       </div>
     `;
-      el.querySelectorAll("[data-scene-id]").forEach((row) => {
-        row.addEventListener("click", (e) => {
-          if (e.target.closest("[data-load]")) return;
-          el.querySelectorAll("tr").forEach((r) => r.classList.remove("selected"));
-          row.classList.add("selected");
+      el.querySelectorAll("[data-load]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const idx = parseInt(btn.dataset.load, 10);
+          if (!Number.isNaN(idx) && idx >= 0) sceneManager.loadScene(idx);
         });
       });
     }
     _onStateChange() {
       const chTitle = this.container.querySelector("#insp-ch-title");
       if (chTitle) {
-        const ch = mixerState.getSelectedChannelObj ? mixerState.getSelectedChannelObj() : mixerState.state.channels && mixerState.state.channels[0] || { id: 1, name: "Ch 1" };
-        const chNumStr = typeof ch.id === "number" ? String(ch.id).padStart(2, "0") : String(ch.id).replace(/\D/g, "").padStart(2, "0");
-        chTitle.textContent = `CH${chNumStr} [${ch.name || "Channel"}]`;
+        const selected = mixerState.getSelectedStrip ? mixerState.getSelectedStrip() : { target: mixerState.getSelectedChannelObj?.() || mixerState.state.channels[0], kind: "ch" };
+        const ch = selected.target || { id: 1, name: "Ch 1", num: 1 };
+        const labelPrefix = selected.kind === "bus" ? "BUS" : selected.kind === "dca" ? "DCA" : selected.kind === "main" ? "MAIN" : "CH";
+        const chNumStr = String(ch.num ?? (String(ch.id).replace(/\D/g, "") || "1")).padStart(2, "0");
+        chTitle.textContent = `${labelPrefix}${chNumStr} [${ch.name || "Channel"}]`;
       }
       if (this.activeTab === "home") {
         const viewEl = this.container.querySelector("#inspector-main-view");
@@ -5902,6 +6636,7 @@
 
   // src/components/mixer/ChannelStrip.js
   init_mixerState();
+  init_domSafe();
   var ChannelStripComponent = class {
     constructor(channelObj, containerEl, onOpenScribbleModal) {
       this.ch = channelObj;
@@ -5982,7 +6717,7 @@
 
       <div class="channel-scribble" id="scribble-${this.ch.id}"
         style="background-color:var(--color-strip-${(this.ch.color || 0) % 8}); color: ${(this.ch.color || 0) >= 8 ? "#000" : "inherit"}">
-        ${this.ch.name}
+        ${escapeHtml(this.ch.name)}
       </div>
     `;
     }
@@ -6036,9 +6771,12 @@
       }
       const faderSlider = this.el.querySelector(".fader-range-vertical");
       const dbInput = this.el.querySelector(".fader-db-readout");
-      const addr = `/ch/${this.ch.num < 10 ? "0" + this.ch.num : this.ch.num}/mix/fader`;
-      faderSlider?.addEventListener("mousedown", () => mixerState.lockParameter(addr));
-      faderSlider?.addEventListener("mouseup", () => mixerState.unlockParameter(addr));
+      const addr = `/${this.ch.type || "ch"}/${this.ch.num < 10 ? "0" + this.ch.num : this.ch.num}/mix/fader`;
+      const unlockFader = () => mixerState.unlockParameter(addr);
+      faderSlider?.addEventListener("pointerdown", () => mixerState.lockParameter(addr));
+      window.addEventListener("pointerup", unlockFader);
+      window.addEventListener("pointercancel", unlockFader);
+      this._unlockFader = unlockFader;
       faderSlider?.addEventListener("input", (e) => {
         const val = parseFloat(e.target.value);
         const state = mixerState.state;
@@ -6163,6 +6901,15 @@
         else seg.classList.remove("lit");
       });
     }
+    destroy() {
+      if (this._unlockFader) {
+        window.removeEventListener("pointerup", this._unlockFader);
+        window.removeEventListener("pointercancel", this._unlockFader);
+        this._unlockFader();
+        this._unlockFader = null;
+      }
+      this.el = null;
+    }
     update() {
       if (!this.el) return;
       this._updateRootClass();
@@ -6225,6 +6972,8 @@
     unmount() {
       if (this.unsubState) this.unsubState();
       if (this.unsubMeters) this.unsubMeters();
+      this.stripComps.forEach((c) => c.destroy?.());
+      this.stripComps = [];
     }
     render() {
       this.container.innerHTML = `
@@ -6270,6 +7019,7 @@
     }
     _renderStrips() {
       const el = this.container.querySelector("#strips-container");
+      this.stripComps.forEach((c) => c.destroy?.());
       el.innerHTML = "";
       this.stripComps = [];
       const fragment = document.createDocumentFragment();
@@ -6521,6 +7271,7 @@
 
   // src/components/mixer/ScribbleStripEditor.js
   init_mixerState();
+  init_domSafe();
   var ScribbleStripEditorModal = class {
     constructor(modalOverlayEl) {
       this.overlay = modalOverlayEl;
@@ -6559,7 +7310,7 @@
       this.overlay.innerHTML = `
       <div class="modal-card">
         <div class="modal-header">
-          <div class="modal-title">Edit Scribble Strip - CH ${ch.num}</div>
+          <div class="modal-title">Edit Scribble Strip - CH ${escapeHtml(ch.num)}</div>
           <button class="close-btn" id="modal-close-btn">\u2715</button>
         </div>
 
@@ -6567,7 +7318,7 @@
           <!-- Text Name Input -->
           <div style="display:flex; flex-direction:column; gap:4px">
             <label style="font-size:11px; font-weight:700; color:var(--text-muted)">CHANNEL NAME</label>
-            <input type="text" id="scribble-name-input" value="${ch.name}" 
+            <input type="text" id="scribble-name-input"
                    style="background:var(--bg-surface-2); border:1px solid var(--border-accent); color:#fff; padding:8px 12px; border-radius:6px; font-weight:700; font-size:14px">
           </div>
 
@@ -6579,7 +7330,7 @@
                 <div class="color-swatch ${ch.color === c.id ? "selected" : ""}" 
                      data-color-id="${c.id}" 
                      style="background-color: var(--color-strip-${c.id % 8}); color: ${c.id >= 8 ? "#000" : "inherit"}; border: ${c.id >= 8 ? "2px solid #fff" : "none"};">
-                  ${c.name}
+                  ${escapeHtml(c.name)}
                 </div>
               `).join("")}
             </div>
@@ -6592,6 +7343,7 @@
         </div>
       </div>
     `;
+      setInputValue(this.overlay.querySelector("#scribble-name-input"), ch.name || "");
       this.bindEvents();
     }
     bindEvents() {
@@ -6691,6 +7443,13 @@
   var inspectorComp = null;
   var faderComp = null;
   var viewModuleCache = {};
+  var navGen = 0;
+  function restoreConsolePanels() {
+    const inspector = document.getElementById("dsp-inspector");
+    const faderPan = document.getElementById("fader-workspace");
+    if (inspector) inspector.style.display = "";
+    if (faderPan) faderPan.style.display = "";
+  }
   function clearMainView() {
     const mainWs = document.getElementById("main-workspace");
     if (!mainWs) return;
@@ -6702,6 +7461,7 @@
     }
   }
   async function showViewOverlay(title, loadAndMountFn) {
+    const gen = ++navGen;
     clearMainView();
     const mainWs = document.getElementById("main-workspace");
     const overlay = document.createElement("div");
@@ -6724,12 +7484,22 @@
     if (faderPan) faderPan.style.display = "none";
     mainWs.appendChild(overlay);
     overlay.querySelector("#btn-close-view").addEventListener("click", () => {
+      navGen += 1;
       clearMainView();
-      if (inspector) inspector.style.display = "";
-      if (faderPan) faderPan.style.display = "";
+      restoreConsolePanels();
     });
     const contentEl = overlay.querySelector("#view-content");
-    activeViewComp = await loadAndMountFn(contentEl);
+    const comp = await loadAndMountFn(contentEl);
+    if (gen !== navGen) {
+      comp?.unmount?.();
+      return;
+    }
+    activeViewComp = comp;
+  }
+  function closeOverlayToConsole() {
+    navGen += 1;
+    clearMainView();
+    restoreConsolePanels();
   }
   async function handleNavChange(key) {
     switch (key) {
@@ -6811,11 +7581,13 @@
         });
         break;
       case "utility":
-        await showViewOverlay("\u{1F511} CONNECT / SETUP", async (el) => {
+        await showViewOverlay("CONNECT / SETUP", async (el) => {
           if (!viewModuleCache.Connect) {
             viewModuleCache.Connect = await Promise.resolve().then(() => (init_ConnectDialog(), ConnectDialog_exports));
           }
-          const comp = new viewModuleCache.Connect.ConnectDialogComponent(el);
+          const comp = new viewModuleCache.Connect.ConnectDialogComponent({
+            onClose: () => closeOverlayToConsole()
+          });
           comp.mount(el);
           return comp;
         });
@@ -6892,10 +7664,38 @@
       const footerEl = document.getElementById("footer-bar");
       if (footerEl) new FooterBarComponent(footerEl).mount();
       updateLoadingProgress(100, "Console Engine Ready!");
-      simulator.stop();
+      if (mixerState.state.connectionMode === "virtual") {
+        simulator.start();
+      } else {
+        simulator.stop();
+      }
       if (window.electronAPI) {
         window.electronAPI.onClearSolos(() => mixerState.clearAllSolos());
         window.electronAPI.onOpenConnect(() => handleNavChange("utility"));
+        window.electronAPI.onMenuSaveScene(async () => {
+          try {
+            const { sceneManager: sceneManager2 } = await Promise.resolve().then(() => (init_sceneManager(), sceneManager_exports));
+            await sceneManager2.exportCurrentScene(0);
+          } catch (err) {
+            console.error("Save Scene failed:", err);
+          }
+        });
+        window.electronAPI.onMenuLoadScene(async () => {
+          try {
+            const { sceneManager: sceneManager2 } = await Promise.resolve().then(() => (init_sceneManager(), sceneManager_exports));
+            await sceneManager2.importSceneFromDialog();
+          } catch (err) {
+            console.error("Load Scene failed:", err);
+          }
+        });
+        window.electronAPI.onRecallSnapshot(() => {
+          Promise.resolve().then(() => (init_sceneManager(), sceneManager_exports)).then(({ sceneManager: sceneManager2 }) => {
+            const scenes = sceneManager2.getScenes();
+            const idx = scenes.findIndex((s) => s);
+            if (idx >= 0) sceneManager2.loadScene(idx);
+            else console.warn("No saved scene slots to recall");
+          }).catch((err) => console.error("Recall snapshot failed:", err));
+        });
       }
     } catch (err) {
       console.error("\u26A0\uFE0F Boot warning (non-fatal):", err);

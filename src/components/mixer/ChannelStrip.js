@@ -3,6 +3,7 @@
    ========================================================================== */
 
 import { mixerState, faderToDb, dbToFader } from '../../core/mixerState.js';
+import { escapeHtml } from '../../core/domSafe.js';
 
 export class ChannelStripComponent {
   constructor(channelObj, containerEl, onOpenScribbleModal) {
@@ -90,7 +91,7 @@ export class ChannelStripComponent {
 
       <div class="channel-scribble" id="scribble-${this.ch.id}"
         style="background-color:var(--color-strip-${(this.ch.color || 0) % 8}); color: ${(this.ch.color || 0) >= 8 ? '#000' : 'inherit'}">
-        ${this.ch.name}
+        ${escapeHtml(this.ch.name)}
       </div>
     `;
   }
@@ -150,13 +151,16 @@ export class ChannelStripComponent {
       scribble.addEventListener('click', () => this.onOpenScribbleModal(this.ch));
     }
 
-    // Fader with Parameter Lock
+    // Fader with Parameter Lock (cleared on window pointerup/cancel so locks never stick)
     const faderSlider = this.el.querySelector('.fader-range-vertical');
     const dbInput = this.el.querySelector('.fader-db-readout');
-    const addr = `/ch/${this.ch.num < 10 ? '0' + this.ch.num : this.ch.num}/mix/fader`;
+    const addr = `/${this.ch.type || 'ch'}/${this.ch.num < 10 ? '0' + this.ch.num : this.ch.num}/mix/fader`;
 
-    faderSlider?.addEventListener('mousedown', () => mixerState.lockParameter(addr));
-    faderSlider?.addEventListener('mouseup', () => mixerState.unlockParameter(addr));
+    const unlockFader = () => mixerState.unlockParameter(addr);
+    faderSlider?.addEventListener('pointerdown', () => mixerState.lockParameter(addr));
+    window.addEventListener('pointerup', unlockFader);
+    window.addEventListener('pointercancel', unlockFader);
+    this._unlockFader = unlockFader;
 
     faderSlider?.addEventListener('input', (e) => {
       const val = parseFloat(e.target.value);
@@ -300,6 +304,16 @@ export class ChannelStripComponent {
       if (i < litCount) seg.classList.add('lit');
       else seg.classList.remove('lit');
     });
+  }
+
+  destroy() {
+    if (this._unlockFader) {
+      window.removeEventListener('pointerup', this._unlockFader);
+      window.removeEventListener('pointercancel', this._unlockFader);
+      this._unlockFader();
+      this._unlockFader = null;
+    }
+    this.el = null;
   }
 
   update() {
