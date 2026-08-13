@@ -295,17 +295,29 @@ async function runProgressiveBootSequence() {
       window.electronAPI.onMenuSaveScene(async () => {
         try {
           const { sceneManager } = await import('./core/sceneManager.js');
-          await sceneManager.exportCurrentScene(0);
+          const result = await sceneManager.exportCurrentScene(0);
+          if (result?.canceled) return;
+          if (result?.ok) {
+            console.log('Scene saved', result.path || '(download)');
+          } else {
+            window.alert('Save Scene failed.');
+          }
         } catch (err) {
           console.error('Save Scene failed:', err);
+          window.alert(`Save Scene failed: ${err.message || err}`);
         }
       });
       window.electronAPI.onMenuLoadScene(async () => {
         try {
           const { sceneManager } = await import('./core/sceneManager.js');
-          await sceneManager.importSceneFromDialog();
+          const result = await sceneManager.importSceneFromDialog();
+          if (result?.canceled) return;
+          if (!result?.ok) {
+            window.alert(`Load Scene failed: ${result?.error || 'unknown'}`);
+          }
         } catch (err) {
           console.error('Load Scene failed:', err);
+          window.alert(`Load Scene failed: ${err.message || err}`);
         }
       });
       window.electronAPI.onRecallSnapshot(() => {

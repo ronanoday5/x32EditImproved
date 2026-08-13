@@ -134,8 +134,16 @@ export class SceneManagementView {
 
     this.container.querySelector('#btn-scene-export')?.addEventListener('click', async () => {
       try {
-        await sceneManager.exportCurrentScene(this.selectedIdx);
-        this._setStatus('Exported .scn');
+        const result = await sceneManager.exportCurrentScene(this.selectedIdx);
+        if (result?.canceled) {
+          this._setStatus('Export canceled');
+          return;
+        }
+        if (result?.ok) {
+          this._setStatus(result.path ? `Exported .scn → ${result.path}` : 'Exported .scn');
+          return;
+        }
+        this._setStatus('Export failed');
       } catch (err) {
         console.error(err);
         this._setStatus(`Export failed: ${err.message || err}`);

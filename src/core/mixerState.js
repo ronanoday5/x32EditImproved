@@ -127,6 +127,7 @@ export class MixerStateEngine {
         mainSt: true,
         mainM: false,
         dcaMask: i < 8 ? 1 : (i >= 24 ? 2 : 0),
+        mgMask: 0,
         meters: { peak: 0.0, rms: 0.0, grGate: 0.0, grComp: 0.0 }
       })),
 

@@ -147,16 +147,22 @@ ipcMain.handle('dialog-save-scene', async (_event, payload = {}) => {
     title: 'Save Scene File',
     defaultPath: payload.defaultPath || 'my_scene.scn',
     filters: [
-      { name: 'X32 Scene Files', extensions: ['scn', 'x32scene', 'json'] }
+      { name: 'X32 Scene (.scn)', extensions: ['scn'] },
+      { name: 'X32 Scene (legacy)', extensions: ['x32scene'] },
+      { name: 'All Files', extensions: ['*'] }
     ]
   });
   if (result.canceled || !result.filePath) {
     return { ok: false, canceled: true };
   }
   try {
+    let filePath = result.filePath;
+    if (!/\.(scn|x32scene)$/i.test(filePath)) {
+      filePath = `${filePath}.scn`;
+    }
     const content = typeof payload.content === 'string' ? payload.content : '';
-    await fs.promises.writeFile(result.filePath, content, 'utf8');
-    return { ok: true, path: result.filePath };
+    await fs.promises.writeFile(filePath, content, 'utf8');
+    return { ok: true, path: filePath };
   } catch (err) {
     return { ok: false, error: err.message };
   }
