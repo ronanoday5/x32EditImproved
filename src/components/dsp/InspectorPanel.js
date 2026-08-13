@@ -313,9 +313,13 @@ export class InspectorPanelComponent {
   _onStateChange() {
     const chTitle = this.container.querySelector('#insp-ch-title');
     if (chTitle) {
-      const ch = mixerState.getSelectedChannelObj ? mixerState.getSelectedChannelObj() : (mixerState.state.channels && mixerState.state.channels[0]) || { id: 1, name: 'Ch 1' };
-      const chNumStr = typeof ch.id === 'number' ? String(ch.id).padStart(2, '0') : String(ch.id).replace(/\D/g, '').padStart(2, '0');
-      chTitle.textContent = `CH${chNumStr} [${ch.name || 'Channel'}]`;
+      const selected = mixerState.getSelectedStrip
+        ? mixerState.getSelectedStrip()
+        : { target: mixerState.getSelectedChannelObj?.() || mixerState.state.channels[0], kind: 'ch' };
+      const ch = selected.target || { id: 1, name: 'Ch 1', num: 1 };
+      const labelPrefix = selected.kind === 'bus' ? 'BUS' : selected.kind === 'dca' ? 'DCA' : selected.kind === 'main' ? 'MAIN' : 'CH';
+      const chNumStr = String(ch.num ?? (String(ch.id).replace(/\D/g, '') || '1')).padStart(2, '0');
+      chTitle.textContent = `${labelPrefix}${chNumStr} [${ch.name || 'Channel'}]`;
     }
 
     if (this.activeTab === 'home') {
